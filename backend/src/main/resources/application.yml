@@ -6,16 +6,28 @@ spring:
   jpa:
     open-in-view: false
   autoconfigure:
-    # RabbitMQ auto-configuration is imported explicitly by
-    # QueryJobMessagingConfig only when querypilot.messaging.enabled=true, so
-    # baseline mode never creates a connection factory or attempts a connection.
+    # RabbitMQ and Kafka auto-configuration are imported explicitly (by
+    # QueryJobMessagingConfig / QueryEventsKafkaConfig) only when
+    # querypilot.messaging.enabled=true, so baseline mode never creates a
+    # connection factory or attempts a connection to either broker.
     exclude:
       - org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration
+      - org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration
   rabbitmq:
     host: ${SPRING_RABBITMQ_HOST:localhost}
     port: ${SPRING_RABBITMQ_PORT:5672}
     username: ${SPRING_RABBITMQ_USERNAME:guest}
     password: ${SPRING_RABBITMQ_PASSWORD:guest}
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: ${SPRING_KAFKA_CONSUMER_GROUP_ID:querypilot-lifecycle}
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
 
 server:
   port: ${SERVER_PORT:8080}

@@ -45,6 +45,13 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-amqp</artifactId>
         </dependency>
+        <!-- Phase 2, Step 4: Kafka query-lifecycle events. Inert unless
+             querypilot.messaging.enabled=true (KafkaAutoConfiguration is
+             excluded by default and imported only by QueryEventsKafkaConfig). -->
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>

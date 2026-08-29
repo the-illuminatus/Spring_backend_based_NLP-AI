@@ -11,11 +11,11 @@ on the `feature/phase2-event-driven-nl2sql` branch. `main` remains the stable
 | **1 — Runtime boundary** | ✅ done | The `querypilot.messaging.enabled` flag (default `false`). No behaviour change. |
 | **2 — In-process async query jobs** | ✅ done | `POST /api/v1/queries` + `GET /api/v1/queries/{id}`, a `QueryJob` entity + state machine, a bounded in-process executor. No broker. |
 | **3 — RabbitMQ transport** | ✅ done | When `querypilot.messaging.enabled=true`, `POST /api/v1/queries` publishes a `QueryCommand` to the `query.process` queue; a consumer runs the **existing** `QueryService` pipeline, with manual ack, one retry, and a dead-letter queue. The in-process executor is not created in this mode. |
-| **4 — Kafka** | ⬜ not implemented | Query-lifecycle event stream, independent consumers. |
+| **4 — Kafka lifecycle events** | ✅ done | When enabled, the query-job flow publishes `QUERY_REQUESTED` / `QUERY_STARTED` / `QUERY_COMPLETED` / `QUERY_FAILED` (JSON, keyed by `jobId`) to the single `query.events` topic. One consumer maintains a lightweight lifecycle projection. Kafka never runs SQL or drives job state. |
 | **5 — SSE** | ⬜ not implemented | `GET /api/v1/queries/{id}/stream` — live status to the frontend. |
 
-**Kafka does not exist in the codebase** — no `spring-kafka`, no Kafka container,
-no Kafka UI. SSE does not exist.
+**RabbitMQ = command / work dispatch. Kafka = lifecycle / event stream.** They
+are not interchangeable. **SSE does not exist** in the codebase.
 
 ## The V1 synchronous path is unchanged
 
@@ -100,6 +100,73 @@ connection factory and makes no connection attempt** (verified by
 No custom retry framework — a single redelivery driven by the AMQP
 `redelivered` flag.
 
+## Kafka lifecycle events (Step 4)
+
+Kafka carries **what happened**, not **what to do**. It is purely observational
+in this phase.
+
+### Topology
+
+| | |
+|---|---|
+| topic | `query.events` — one topic, 1 partition, 1 replica (local KRaft broker) |
+| message | JSON `QueryEvent` — `eventType`, `jobId`, `timestamp`, plus `rowCount` (COMPLETED) or `errorMessage` (FAILED, safe text only) |
+| key | `jobId` — all lifecycle events for one query stay ordered within a partition |
+| producer | `KafkaTemplate<String,String>`; failures are logged and swallowed |
+| consumer | one `@KafkaListener` — `QueryLifecycleListener`, group `querypilot-lifecycle` |
+
+`KafkaAutoConfiguration` is excluded by default and `@Import`ed only by
+`QueryEventsKafkaConfig` (`@ConditionalOnProperty ... enabled=true`), so
+**baseline mode has no `KafkaTemplate`, no producer/consumer factory, and no
+connection attempt** (verified by `MessagingDisabledContextTest`).
+
+### Event types & who emits them
+
+| Event | Emitted from | When |
+|---|---|---|
+| `QUERY_REQUESTED` | `QueryJobServiceImpl.submit` | after the `QueryJob` is persisted, before dispatch |
+| `QUERY_STARTED` | `QueryJobProcessor.process` | after the `RUNNING` transition commits |
+| `QUERY_COMPLETED` | `QueryJobProcessor` | after the `COMPLETED` transition commits (carries `rowCount`) |
+| `QUERY_FAILED` | `QueryJobProcessor` (all failure paths) | after the `FAILED` transition commits (carries the safe message) |
+
+When messaging is disabled, `QueryEventEmitter` resolves to `NoOpQueryEventEmitter`
+— the same processing code runs, no events are produced.
+
+### Producer flow
+
+```
+POST /api/v1/queries → save QueryJob PENDING → emit QUERY_REQUESTED → RabbitMQ dispatch
+RabbitMQ consumer → QueryJobProcessor.process:
+    markRunning  → emit QUERY_STARTED
+    QueryService.executeQuery(...)          ← unchanged NL2SQL pipeline
+    markCompleted → emit QUERY_COMPLETED     |   markFailed → emit QUERY_FAILED
+```
+
+A Kafka publish failure is logged only — it never changes the `QueryJob`
+outcome, never rolls back the transaction, never reaches the API response.
+
+### Consumer flow
+
+```
+query.events → QueryLifecycleListener.onEvent(json):
+    parse QueryEvent  (unparseable → log + skip)
+    latestByJob.put(jobId, event)     ← bounded in-memory LRU (max 1000 jobs)
+    log "Query lifecycle: <type> job=<id> at <ts>"
+```
+
+The consumer **never** runs SQL, calls the LLM, bypasses `QueryService`, or
+writes `QueryJob` state — that stays entirely with the RabbitMQ worker.
+
+### RabbitMQ vs Kafka responsibility
+
+| | RabbitMQ (`query.process`) | Kafka (`query.events`) |
+|---|---|---|
+| role | command / work dispatch | lifecycle / event stream |
+| semantics | one consumer does the work, acks it | broadcast; consumers observe |
+| payload | `QueryCommand { jobId, question }` | `QueryEvent` metadata |
+| on failure | retry once → dead-letter queue | publish failure logged, swallowed |
+| drives job state? | yes (via `QueryJobProcessor`) | never |
+
 ### State machine
 
 ```
@@ -129,20 +196,33 @@ a job cannot move backwards. `PENDING → FAILED` covers "never dispatched".
 
 | Property / env | Default | Meaning |
 |---|---|---|
-| `querypilot.messaging.enabled` / `QUERYPILOT_MESSAGING_ENABLED` | `false` | `true` routes `POST /api/v1/queries` through RabbitMQ. Requires a running broker. |
-| `spring.rabbitmq.host` / `.port` / `.username` / `.password` | `localhost` / `5672` / `guest` / `guest` | Broker connection (only used when enabled). |
+| `querypilot.messaging.enabled` / `QUERYPILOT_MESSAGING_ENABLED` | `false` | `true` routes `POST /api/v1/queries` through RabbitMQ and turns on Kafka lifecycle events. Requires running RabbitMQ + Kafka. |
+| `spring.rabbitmq.host` / `.port` / `.username` / `.password` | `localhost` / `5672` / `guest` / `guest` | RabbitMQ connection (only when enabled). |
+| `spring.kafka.bootstrap-servers` / `SPRING_KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka connection (only when enabled). |
+| `spring.kafka.consumer.group-id` / `SPRING_KAFKA_CONSUMER_GROUP_ID` | `querypilot-lifecycle` | Lifecycle consumer group. |
 
 ## Local infrastructure
 
-`docker/docker-compose.yml` — PostgreSQL (always) + RabbitMQ with the
-management UI on `http://localhost:15672` (only needed when messaging is
-enabled). All local, open-source, zero-cost. No Kafka.
+`docker/docker-compose.yml`:
+
+| Service | Port | Needed for |
+|---|---|---|
+| `postgres` | 5432 | always (V1 and Phase 2) |
+| `rabbitmq` (management UI) | 5672 / 15672 | `querypilot.messaging.enabled=true` |
+| `kafka` (KRaft, single node, **no ZooKeeper**) | 9092 | `querypilot.messaging.enabled=true` |
+| `kafka-ui` | 8085 | optional — watch `query.events` during a demo |
+
+All local, open-source, zero-cost.
 
 ### Not solved yet (deferred)
 
-- Durable job recovery on the broker side beyond one redelivery + DLQ. A job
-  stuck `RUNNING` after a crash is not re-driven; the DLQ has no automatic
-  reprocessing.
+- Durable job recovery on the broker side beyond one RabbitMQ redelivery + DLQ.
+  A job stuck `RUNNING` after a crash is not re-driven.
 - Result-size limits — a completed job stores its full result as JSON.
-- Publisher confirms / transactional outbox — a publish that fails after the job
-  is persisted marks the job `FAILED` rather than guaranteeing delivery.
+- Transactional outbox / publisher confirms — a RabbitMQ publish that fails
+  after the job is persisted marks the job `FAILED`; a Kafka publish failure is
+  logged and the event is simply lost. Kafka event delivery is best-effort.
+- Event ordering across producers — `QUERY_REQUESTED` (API thread) and
+  `QUERY_STARTED` (consumer thread) share the `jobId` key but are emitted from
+  different threads, so a rare out-of-order append is possible; timestamps in
+  the events disambiguate.

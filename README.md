@@ -238,11 +238,17 @@ unchanged at every step.
   dispatches via **RabbitMQ** (`query.process` queue, manual ack, one retry,
   dead-letter queue); a consumer runs the existing `QueryService` pipeline.
   With the flag `false` (default) the same API runs in-process with **no broker**.
-- **Steps 4–5** (not implemented) — a Kafka lifecycle event stream, then SSE.
+- **Step 4** (done) — when enabled, the query-job flow also publishes lifecycle
+  events (`QUERY_REQUESTED` / `STARTED` / `COMPLETED` / `FAILED`, JSON, keyed by
+  `jobId`) to the **Kafka** `query.events` topic; one consumer keeps a
+  lightweight lifecycle projection. **RabbitMQ = work dispatch, Kafka = event
+  stream.** Kafka never runs SQL or drives job state.
+- **Step 5** (not implemented) — SSE.
 
-The default configuration needs **no broker**. RabbitMQ is required only when
-`querypilot.messaging.enabled=true` (see [`docker/docker-compose.yml`](docker/docker-compose.yml)).
-Kafka does not exist yet. See [`docs/architecture/phase-2.md`](docs/architecture/phase-2.md).
+The default configuration needs **no broker**. RabbitMQ + Kafka are required only
+when `querypilot.messaging.enabled=true` (see [`docker/docker-compose.yml`](docker/docker-compose.yml)
+— Kafka runs in KRaft mode, no ZooKeeper). SSE does not exist yet.
+See [`docs/architecture/phase-2.md`](docs/architecture/phase-2.md).
 
 ---
 

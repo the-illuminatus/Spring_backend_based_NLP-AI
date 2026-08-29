@@ -5,15 +5,17 @@ import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.core.ProducerFactory;
 import org.springframework.test.context.ActiveProfiles;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Scenario: {@code querypilot.messaging.enabled=false} (the default). The whole
- * application context must load with {@code spring-boot-starter-amqp} on the
- * classpath but <b>no</b> RabbitMQ connection factory and no connection
- * attempt.
+ * application context must load with {@code spring-boot-starter-amqp} and
+ * {@code spring-kafka} on the classpath but <b>no</b> broker connection factory
+ * for either, and no connection attempt.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -32,7 +34,18 @@ class MessagingDisabledContextTest {
     }
 
     @Test
-    void no_rabbitmq_connection_factory_exists() {
+    void the_no_op_event_emitter_is_active_and_no_kafka_beans_exist() {
+        assertThat(context.getBeansOfType(QueryEventEmitter.class)).hasSize(1);
+        assertThat(context.getBean(QueryEventEmitter.class)).isInstanceOf(NoOpQueryEventEmitter.class);
+        assertThat(context.getBeanNamesForType(KafkaQueryEventEmitter.class)).isEmpty();
+        assertThat(context.getBeanNamesForType(QueryLifecycleListener.class)).isEmpty();
+        assertThat(context.getBeanNamesForType(QueryEventsKafkaConfig.class)).isEmpty();
+    }
+
+    @Test
+    void no_broker_connection_factory_exists_for_rabbitmq_or_kafka() {
         assertThat(context.getBeanNamesForType(ConnectionFactory.class)).isEmpty();
+        assertThat(context.getBeanNamesForType(KafkaTemplate.class)).isEmpty();
+        assertThat(context.getBeanNamesForType(ProducerFactory.class)).isEmpty();
     }
 }

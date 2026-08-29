@@ -29,7 +29,9 @@ import java.util.function.Consumer;
  * the {@code LLM → SQLValidator → execution} boundary is preserved.
  *
  * <p>Each state transition runs in its own short transaction, so no database
- * transaction is held open across the LLM call.
+ * transaction is held open across the LLM call. After each successful
+ * transition a {@link QueryEvent} is emitted ({@code STARTED} / {@code COMPLETED}
+ * / {@code FAILED}); event emission never blocks or fails processing.
  *
  * <p>Error handling:
  * <ul>
@@ -51,20 +53,24 @@ public class QueryJobProcessor {
     private final QueryJobRepository repository;
     private final QueryService queryService;
     private final ObjectMapper objectMapper;
+    private final QueryEventEmitter eventEmitter;
     private final TransactionTemplate transactionTemplate;
 
     public QueryJobProcessor(QueryJobRepository repository,
                              QueryService queryService,
                              ObjectMapper objectMapper,
+                             QueryEventEmitter eventEmitter,
                              PlatformTransactionManager transactionManager) {
         this.repository = repository;
         this.queryService = queryService;
         this.objectMapper = objectMapper;
+        this.eventEmitter = eventEmitter;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
     public void process(UUID jobId, String question) {
         transition(jobId, QueryJob::markRunning);
+        eventEmitter.emit(QueryEvent.started(jobId));
 
         QueryExecutionResponse result;
         try {
@@ -72,25 +78,31 @@ public class QueryJobProcessor {
         } catch (InvalidSqlException | LLMException | QueryExecutionException ex) {
             // Curated, user-safe messages by contract (never raw provider/DB text).
             log.info("Query job {} failed: {}", jobId, ex.getMessage());
-            transition(jobId, job -> job.markFailed(ex.getMessage()));
+            fail(jobId, ex.getMessage());
             return;
         } catch (RuntimeException ex) {
             log.error("Query job {} failed unexpectedly in the pipeline", jobId, ex);
-            transition(jobId, job -> job.markFailed(ApplicationConstants.QUERY_JOB_PROCESSING_FAILED_MESSAGE));
+            fail(jobId, ApplicationConstants.QUERY_JOB_PROCESSING_FAILED_MESSAGE);
             return;
         }
 
         transition(jobId, job -> job.markCompleted(serialize(result)));
+        eventEmitter.emit(QueryEvent.completed(jobId, result.getRowCount()));
         log.debug("Query job {} completed", jobId);
     }
 
     /** Best-effort {@code FAILED} transition; used when a job cannot be processed at all. */
     public void failQuietly(UUID jobId, String safeErrorMessage) {
         try {
-            transition(jobId, job -> job.markFailed(safeErrorMessage));
+            fail(jobId, safeErrorMessage);
         } catch (RuntimeException ex) {
             log.error("Query job {} could not be transitioned to FAILED", jobId, ex);
         }
+    }
+
+    private void fail(UUID jobId, String safeErrorMessage) {
+        transition(jobId, job -> job.markFailed(safeErrorMessage));
+        eventEmitter.emit(QueryEvent.failed(jobId, safeErrorMessage));
     }
 
     private void transition(UUID jobId, Consumer<QueryJob> mutation) {

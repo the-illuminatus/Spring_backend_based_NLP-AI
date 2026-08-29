@@ -25,10 +25,14 @@ public class QueryJobServiceImpl implements QueryJobService {
 
     private final QueryJobRepository repository;
     private final QueryJobDispatcher dispatcher;
+    private final QueryEventEmitter eventEmitter;
 
-    public QueryJobServiceImpl(QueryJobRepository repository, QueryJobDispatcher dispatcher) {
+    public QueryJobServiceImpl(QueryJobRepository repository,
+                               QueryJobDispatcher dispatcher,
+                               QueryEventEmitter eventEmitter) {
         this.repository = repository;
         this.dispatcher = dispatcher;
+        this.eventEmitter = eventEmitter;
     }
 
     @Override
@@ -40,6 +44,8 @@ public class QueryJobServiceImpl implements QueryJobService {
                 .status(QueryJobStatus.PENDING)
                 .build());
 
+        // Job accepted and persisted — emit the lifecycle event, then dispatch.
+        eventEmitter.emit(QueryEvent.requested(job.getJobId()));
         dispatcher.dispatch(job.getJobId(), question);
 
         return QueryJobAcceptedResponse.of(job,
