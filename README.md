@@ -1,304 +1,632 @@
-# QueryPilot
-
-**Enterprise-grade, AI-powered Natural Language to SQL platform.**
+# QueryPilot — Spring Boot NL2SQL Platform
 
 ![Java](https://img.shields.io/badge/Java-21-orange)
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.2.4-brightgreen)
+![Angular](https://img.shields.io/badge/Angular-19-red)
+![Messaging](https://img.shields.io/badge/RabbitMQ%20%2B%20Kafka-optional-blue)
+![Tests](https://img.shields.io/badge/tests-47%20passing-success)
 ![License](https://img.shields.io/badge/License-MIT-blue)
-![Version](https://img.shields.io/badge/Version-v2.4--RC-lightgrey)
 
-QueryPilot lets users query relational databases in plain English. It is built on a modern Spring Boot backend designed around enterprise conventions — layered architecture, centralized error handling, JWT authentication, and a security-first foundation — with a metadata-aware prompt engineering layer, Google Gemini generating SQL directly from natural language questions, and a full execution, history, and export pipeline behind it.
+QueryPilot turns natural-language questions into SQL: a Spring Boot backend grounds a prompt in live PostgreSQL metadata, Google Gemini generates a candidate `SELECT`, that SQL is validated, and only then is it executed read-only against PostgreSQL. An Angular 19 client sits on the JWT-secured REST API.
 
----
+**V1** is the stable synchronous application. **Phase 2** is an *additive* enhancement that adds an asynchronous, event-driven path — **RabbitMQ** for work dispatch and **Kafka** for lifecycle events — behind a single feature flag. Phase 2 **does not replace V1**: the synchronous endpoint is unchanged, and with messaging disabled the application runs with PostgreSQL alone. All infrastructure is designed to run locally (Docker Compose); there is no cloud or Kubernetes requirement.
 
-## Why QueryPilot?
-
-- **Natural language to SQL** — describe the data you want, and QueryPilot generates, validates, and executes the SQL for you.
-- **AI-powered generation** — a metadata-aware Prompt Engine and Google Gemini turn plain English into SQL, not hand-written templates.
-- **PostgreSQL-aware** — SQL is grounded in real, live-discovered database metadata, not assumed schema.
-- **Safe by construction** — every generated statement passes through SQL validation before it is ever allowed to execute.
-- **Enterprise architecture** — a conventional, layered Spring Boot structure that scales with the team.
-- **Secure by design** — JWT authentication protects every endpoint beyond registration and login.
-- **Extensible core** — infrastructure (responses, exceptions, security, constants, the LLM and database-execution abstractions) is built once and reused by every feature that follows.
-- **Self-documenting API** — a full OpenAPI/Swagger UI is generated directly from the live backend.
+> `main` = stable V1 baseline · `feature/phase2-event-driven-nl2sql` = Phase 2 implementation (not merged into `main`).
 
 ---
 
-## Features
+## Key Features
 
-### Implemented
-
-| Area | Capability |
+| Area | Feature |
 |---|---|
-| ✔ | Java 21 / Spring Boot 3 REST API |
-| ✔ | Enterprise package structure (`client`, `config`, `service`, `security`, `exception`, `export`, …) |
-| ✔ | Spring Security foundation (stateless, CSRF-disabled filter chain) |
-| ✔ | JWT authentication |
-| ✔ | User registration and login |
-| ✔ | Global exception handling (`@RestControllerAdvice`) |
-| ✔ | Generic API response envelope |
-| ✔ | PostgreSQL metadata discovery |
-| ✔ | Prompt Engine (metadata-aware prompt construction) |
-| ✔ | Google Gemini integration |
-| ✔ | AI-powered SQL generation |
-| ✔ | SQL validation (read-only, single-statement enforcement) |
-| ✔ | SQL execution against PostgreSQL |
-| ✔ | Query history (auto-recorded on every successful execution) |
-| ✔ | Saved queries (independent of history) |
-| ✔ | Query result export (CSV and Excel) |
-| ✔ | OpenAPI / Swagger UI documentation |
-
-### Planned
-
-| Area | Capability |
-|---|---|
-| ○ | Angular frontend |
-| ○ | Docker deployment |
+| **Application** | Java 21 · Spring Boot 3.2.4 layered REST API · Angular 19 + Material client · centralized `@RestControllerAdvice` error handling · uniform `ApiResponse<T>` envelope · OpenAPI / Swagger UI |
+| **NL2SQL** | Live PostgreSQL metadata discovery · metadata-grounded Prompt Engine · Google Gemini generation via a provider-neutral `LLMClient` · keyword/shape SQL validation (single read-only `SELECT`) · read-only execution via a provider-neutral `DatabaseClient` · per-user query history · saved queries · CSV / Excel export |
+| **Phase 2 messaging** | `QueryJob` entity + state machine · async API (`POST /api/v1/queries`, `GET /api/v1/queries/{id}`) · in-process executor fallback · RabbitMQ work queue (`query.process`) with **manual acknowledgement**, single redelivery, and a dead-letter queue · Kafka lifecycle events (`query.events`, JSON, keyed by `jobId`) · one Kafka consumer (lifecycle projection) · `querypilot.messaging.enabled` feature flag · local Docker Compose stack (KRaft Kafka, no ZooKeeper) |
+| **Security** | Stateless JWT filter chain · every endpoint except `/auth/**` and Swagger requires a bearer token · BCrypt password hashing · `QueryJob` reads are owner-scoped · LLM output always passes `SQLValidator` before execution · broker payloads carry metadata only (no SQL, no credentials, no result rows) |
+| **Testing** | 47 automated tests (JUnit 5, Mockito, H2, `ApplicationContextRunner`) · V1 regression test · state-machine, ownership, ack/retry/DLQ, event-publishing, and broker-disabled coverage · a real local PostgreSQL + RabbitMQ + Kafka smoke test |
 
 ---
 
-## Current Capabilities
+## Architecture Overview
 
-QueryPilot's backend can currently:
+*(Diagram 1 — overall system.)*
 
-- Authenticate users with JWT-based access tokens.
-- Register and manage user accounts.
-- Discover PostgreSQL database metadata (schemas, tables, columns, keys) at runtime.
-- Generate metadata-aware, structured prompts for SQL generation.
-- Generate SQL from natural language questions using Google Gemini.
-- Validate generated SQL, rejecting anything that is not a single, read-only `SELECT` statement.
-- Execute validated SQL against PostgreSQL and return typed results (columns, rows, row count, execution time).
-- Automatically record every successful execution in a per-user query history.
-- Let users save, rename, and delete queries for future reuse, independent of history.
-- Export a query's results as CSV or as an Excel (`.xlsx`) workbook.
-- Talk to LLM providers through a provider-neutral `LLMClient` abstraction, and to databases through a provider-neutral `DatabaseClient` abstraction, so adding or swapping either requires no changes to calling services.
-- Serve every capability through a consistent, JWT-secured REST API with a uniform response envelope, documented live via Swagger UI.
+```mermaid
+flowchart TB
+    UI["Angular 19 (Material) client"]
+
+    subgraph API["Spring Boot 3.2.4 REST API — JWT secured"]
+      QC["QueryController<br/>POST /api/v1/query/generate  (V1, synchronous)"]
+      QJC["QueryJobController<br/>POST /api/v1/queries · GET /api/v1/queries/{id}  (V2, async)"]
+    end
+
+    subgraph CORE["NL2SQL core — shared, unchanged by Phase 2"]
+      QS["QueryService"]
+      PIPE["PromptService then GeminiClient then SQLValidator then QueryExecutionService"]
+    end
+
+    subgraph MSG["Phase 2 messaging — active only when querypilot.messaging.enabled=true"]
+      JOB["QueryJob (PostgreSQL)"]
+      RMQ["RabbitMQ — queue query.process"]
+      PROC["QueryJobProcessor"]
+      KAFKA["Kafka — topic query.events"]
+      LIS["QueryLifecycleListener"]
+    end
+
+    GEM["Google Gemini API"]
+    PG[("PostgreSQL")]
+
+    UI --> QC --> QS
+    UI --> QJC --> JOB --> RMQ --> PROC --> QS
+    PROC -->|lifecycle events| KAFKA --> LIS
+    QS --> PIPE
+    PIPE --> GEM
+    PIPE --> PG
+    QS --> PG
+    JOB -.->|"in-process fallback when messaging disabled"| PROC
+```
 
 ---
 
-## High-Level Architecture
+## V1 — Stable Synchronous Baseline
+
+The original application is fully intact and independently runnable. One HTTP call performs the whole pipeline and returns the result inline.
+
+**Endpoint:** `POST /api/v1/query/generate` — **unchanged by Phase 2**, never routed through `QueryJob`.
+
+*(Diagram 2 — V1 synchronous NL2SQL flow.)*
 
 ```mermaid
 flowchart TD
-    User([User]) --> API[REST API]
-    API --> JWT[JWT Authentication]
-    JWT --> Prompt[Prompt Engine]
-    Prompt --> Metadata[Metadata Discovery]
-    Metadata --> LLM[LLM Abstraction]
-    LLM --> Gemini[Google Gemini]
-    Gemini --> Validator[SQL Validation]
-    Validator --> Execution[SQL Execution]
-    Execution --> DB[(PostgreSQL)]
-    Execution --> History[Query History]
-    Execution --> Export["Export (CSV / Excel)"]
+    A["Angular client"] --> B["POST /api/v1/query/generate  (JWT)"]
+    B --> C["QueryController.generate"]
+    C --> D["QueryServiceImpl.executeQuery"]
+    D --> E["PromptService — metadata-grounded prompt"]
+    E --> F["LLMClient then GeminiClient then Google Gemini"]
+    F --> G["SQLValidator.validate — single read-only SELECT"]
+    G --> H["QueryExecutionService then PostgreSQL (JdbcTemplate)"]
+    H --> I["QueryHistoryService.save (SUCCESS)"]
+    I --> J["200 · ApiResponse of QueryExecutionResponse"]
 ```
-
-Every stage above is implemented today. Query history is recorded automatically on every successful execution; export and saved queries are available as separate, independent capabilities built on the same execution pipeline.
 
 ---
 
-## AI Query Generation & Execution Pipeline
+## V2 — Additive Asynchronous / Event-Driven Enhancement
+
+`POST /api/v1/queries` accepts a question, persists a `QueryJob`, hands the work to **RabbitMQ**, and returns `202` immediately. A consumer runs the **same** `QueryService` pipeline; the client polls `GET /api/v1/queries/{id}`. Separately, each lifecycle transition is published to **Kafka** and observed by one consumer.
+
+- **RabbitMQ = work / command dispatch** — a worker performs the job and drives `QueryJob` state.
+- **Kafka = lifecycle / event stream** — consumers observe; Kafka never runs SQL or changes job state.
+- **`QueryService` remains the NL2SQL core** — it is reused, never duplicated.
+- **V1 remains independently runnable** — with `querypilot.messaging.enabled=false` (default) no broker is contacted.
+
+*(Diagram 3 — V2 asynchronous / event-driven flow.)*
 
 ```mermaid
 flowchart TD
-    NL[Natural Language Question] --> Metadata[Metadata Discovery]
-    Metadata --> Prompt[Prompt Engine]
-    Prompt --> LLM[LLM Abstraction]
-    LLM --> Gemini[Google Gemini]
-    Gemini --> SQL[Generated SQL]
-    SQL --> Validation[SQL Validation]
-    Validation --> Execution[Database Execution]
-    Execution --> Response[Query Execution Response]
-    Response --> History[(Query History)]
-    Response --> Export["Export (CSV / Excel)"]
+    CL["Client"] --> P["POST /api/v1/queries  (JWT)"]
+    P --> S["QueryJobServiceImpl.submit"]
+    S --> DB1["Persist QueryJob — status PENDING"]
+    S --> EV1["Emit QUERY_REQUESTED"]
+    S --> DISP["RabbitQueryJobDispatcher"]
+    S --> R202["202 Accepted + jobId + Location"]
+
+    DISP -->|"QueryCommand: jobId + question"| Q["RabbitMQ queue: query.process"]
+    Q --> CONS["QueryJobRabbitConsumer  (manual ack)"]
+    CONS --> PROC["QueryJobProcessor.process"]
+    PROC --> DB2["QueryJob -> RUNNING"]
+    PROC --> EV2["Emit QUERY_STARTED"]
+    PROC --> QS["existing QueryService.executeQuery"]
+    QS --> GEM["PromptService -> Gemini -> SQLValidator -> QueryExecutionService -> PostgreSQL"]
+    PROC --> DB3["QueryJob -> COMPLETED or FAILED"]
+    PROC --> EV3["Emit QUERY_COMPLETED or QUERY_FAILED"]
+    CONS --> ACK["basicAck — only after terminal state persisted"]
+
+    EV1 --> K["Kafka topic: query.events  (key = jobId)"]
+    EV2 --> K
+    EV3 --> K
+    K --> LIS["QueryLifecycleListener — logs + in-memory projection"]
+
+    CL --> GET["GET /api/v1/queries/{id}  — poll status/result"]
 ```
 
-A user's question is paired with live PostgreSQL metadata (schemas, tables, columns, keys) by the Prompt Engine, which assembles a structured, metadata-grounded prompt. That prompt is submitted through the provider-neutral `LLMClient` abstraction — implemented today by `GeminiClient` — and the SQL Google Gemini returns is validated (single, read-only `SELECT` only) before it is ever executed. Execution goes through the provider-neutral `DatabaseClient` abstraction — implemented today by `PostgresDatabaseClient` — and every successful run is automatically recorded in query history. Results can additionally be exported as CSV or Excel on demand.
+### V1 vs V2 boundary
+
+*(Diagram 8 — architecture boundary.)*
+
+```mermaid
+flowchart TB
+    subgraph V1["V1 — always available (PostgreSQL only)"]
+      A1["POST /api/v1/query/generate"] --> A2["QueryController -> QueryService (synchronous)"] --> A3["result in one HTTP response"]
+    end
+
+    subgraph SHARED["Shared NL2SQL core — identical code on both paths"]
+      S1["QueryService -> PromptService -> Gemini -> SQLValidator -> QueryExecutionService -> PostgreSQL"]
+    end
+
+    subgraph V2["V2 — only when querypilot.messaging.enabled=true"]
+      B1["POST /api/v1/queries"] --> B2["QueryJob + RabbitMQ + QueryJobProcessor"] --> B3["poll GET /api/v1/queries/{id}"]
+      B4["lifecycle -> Kafka query.events -> QueryLifecycleListener"]
+    end
+
+    A2 --> S1
+    B2 --> S1
+```
+
+---
+
+## NL2SQL Security Boundary
+
+LLM output is treated as an **untrusted candidate**. It cannot reach PostgreSQL without passing `SQLValidator` (`DefaultSQLValidator`: first keyword must be `SELECT`, no multiple statements, no comment tokens, no DML/DDL keywords). Execution then happens through `QueryExecutionService` / `DatabaseClient`. The **validator — not the LLM — is the boundary.**
+
+*(Diagram 4 — NL2SQL security boundary.)*
+
+```mermaid
+flowchart TD
+    NL["Natural-language question"] --> PR["PromptService + live PostgreSQL metadata"]
+    PR --> LLM["Gemini — generates candidate SQL"]
+    LLM --> SQL["Generated SQL — candidate only, cannot execute yet"]
+    SQL --> VAL["SQLValidator — reject unless single read-only SELECT"]
+    VAL -->|rejected| ERR["InvalidSqlException -> safe user-facing error"]
+    VAL -->|accepted| EXE["QueryExecutionService"]
+    EXE --> PG[("PostgreSQL")]
+
+    subgraph V2N["V2 reuses the exact same path"]
+      W["RabbitMQ worker -> QueryJobProcessor"] --> QS2["existing QueryService"]
+      QS2 --> VAL
+    end
+```
+
+- There is **no `LLM -> PostgreSQL`** path anywhere in the codebase.
+- The async classes (`QueryJobProcessor`, dispatchers, the RabbitMQ consumer) depend on `QueryService` only — they never reference `LLMClient`, `SQLValidator`, `DatabaseClient`, or `JdbcTemplate` directly.
+- The Kafka classes (`KafkaQueryEventEmitter`, `QueryLifecycleListener`) touch only `QueryEvent`.
+
+---
+
+## Asynchronous Query Lifecycle
+
+*(Diagram 6 — sequence of the actual implementation.)*
+
+```mermaid
+sequenceDiagram
+    actor C as Client
+    participant API as Spring Boot API
+    participant PG as PostgreSQL
+    participant MQ as RabbitMQ query.process
+    participant W as QueryJobProcessor
+    participant CORE as existing QueryService
+    participant K as Kafka query.events
+
+    C->>API: POST /api/v1/queries { question }
+    API->>PG: persist QueryJob (PENDING)
+    API->>K: QUERY_REQUESTED (key = jobId)
+    API->>MQ: QueryCommand (jobId, question)
+    API-->>C: 202 Accepted + jobId + Location
+
+    MQ->>W: deliver QueryCommand
+    W->>PG: QueryJob -> RUNNING
+    W->>K: QUERY_STARTED
+    W->>CORE: executeQuery(question)
+    CORE->>CORE: PromptService -> Gemini -> SQLValidator -> QueryExecutionService
+    CORE->>PG: read-only SELECT
+    CORE-->>W: result or exception
+    alt success
+        W->>PG: QueryJob -> COMPLETED (result stored as JSON)
+        W->>K: QUERY_COMPLETED
+    else failure
+        W->>PG: QueryJob -> FAILED (safe message)
+        W->>K: QUERY_FAILED
+    end
+    W-->>MQ: basicAck (only after terminal state persisted)
+
+    C->>API: GET /api/v1/queries/{jobId}
+    API->>PG: load QueryJob (owner-scoped)
+    API-->>C: status + result / error
+```
+
+---
+
+## QueryJob
+
+`com.querypilot.query.job.QueryJob` — a JPA entity persisted in PostgreSQL.
+
+- **`jobId`** is a `UUID` — the public identifier used in the API. The numeric primary key is internal.
+- **Ownership** — `userEmail` is taken from the JWT `SecurityContext` at submit time; `GET` returns `404` for a job the caller does not own (identical to an unknown id — no existence leak).
+- **Timestamps** — `createdAt`, `startedAt`, `completedAt`.
+- **Completed jobs** store the full result as JSON (`result_json`); it is returned only by the authenticated, owner-scoped `GET`.
+- **Failed jobs** store a safe, curated user-facing message (never a raw provider or database error, never a stack trace).
+- **Illegal status transitions are rejected in the entity itself** — state changes only via `markRunning()` / `markCompleted()` / `markFailed()`, each guarded by `QueryJobStatus.canTransitionTo(...)`; there is no public `setStatus`.
+
+*(Diagram 5 — QueryJob lifecycle.)*
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: POST /api/v1/queries
+    PENDING --> RUNNING: worker picks up the job
+    PENDING --> FAILED: never dispatched (executor rejected / publish failed)
+    RUNNING --> COMPLETED: QueryService returned a result
+    RUNNING --> FAILED: LLM / validation / execution error
+    COMPLETED --> [*]
+    FAILED --> [*]
+```
+
+**Endpoints**
+
+| Method + path | Behaviour |
+|---|---|
+| `POST /api/v1/queries` | Body `{ "question": "..." }`. Returns `202 Accepted`, `Location` header, `{ jobId, status: PENDING, createdAt, statusUrl }`. No SQL, no result. |
+| `GET /api/v1/queries/{id}` | `PENDING` / `RUNNING` → timestamps only · `COMPLETED` → `result` (same shape as the V1 response) · `FAILED` → safe `errorMessage`. |
+
+> **SSE / live streaming is not implemented.** Clients poll `GET /api/v1/queries/{id}`.
+
+---
+
+## RabbitMQ — Work Dispatch
+
+RabbitMQ carries the imperative "process this job". It is **not** the lifecycle-event stream.
+
+*(Diagram 7 — RabbitMQ topology.)*
+
+```mermaid
+flowchart LR
+    SB["Spring Boot"] --> D["RabbitQueryJobDispatcher"]
+    D -->|"JSON QueryCommand — correlationId = jobId"| Q["queue: query.process  (durable)"]
+    Q --> L["QueryJobRabbitConsumer — @RabbitListener, MANUAL ack"]
+    L --> P["QueryJobProcessor -> existing QueryService"]
+    L -->|"ack after terminal state persisted"| Q
+    L -->|"infra failure, 1st delivery: nack + requeue"| Q
+    Q -->|"infra failure again: dead-letter"| DLQ["queue: query.process.dlq  (passive, no consumer)"]
+```
+
+| Concern | Implementation |
+|---|---|
+| Queue | `query.process` (durable). No custom exchange — publish via the default exchange with routing key = queue name. |
+| Dead-letter queue | `query.process.dlq` (durable). Configured via queue args (`x-dead-letter-routing-key`). Passive — inspected via the management UI. |
+| Message | `QueryCommand` record — `{ jobId, question }`, JSON (`Jackson2JsonMessageConverter`). `correlationId` = `jobId`. |
+| Acknowledgement | Manual (`ackMode = "MANUAL"`). `basicAck` is called **only after** `QueryJobProcessor.process` returns and the terminal `QueryJob` state is persisted. A business/LLM failure is caught inside `process` → job `FAILED` → **acked** (retrying would not help). |
+| Retry / DLQ | On an exception that escapes `process` (an infrastructure failure): first delivery → `basicNack(requeue = true)` (one redelivery); a redelivered message → mark job `FAILED` + `basicNack(requeue = false)` → dead-lettered. Single redelivery driven by the AMQP `redelivered` flag — no Spring Retry, no backoff. |
+
+---
+
+## Kafka — Lifecycle Events
+
+Kafka carries "this happened" — for observation, not execution.
+
+*(Diagram 9 — Kafka lifecycle-event flow.)*
+
+```mermaid
+flowchart LR
+    subgraph SRC["QueryJob lifecycle (producer side)"]
+      R["submit -> QUERY_REQUESTED"]
+      ST["markRunning -> QUERY_STARTED"]
+      CF["markCompleted / markFailed -> QUERY_COMPLETED / QUERY_FAILED"]
+    end
+    R --> EM["KafkaQueryEventEmitter<br/>JSON · key = jobId"]
+    ST --> EM
+    CF --> EM
+    EM --> T["Kafka topic: query.events<br/>1 partition · KRaft · no ZooKeeper"]
+    T --> G["consumer group: querypilot-lifecycle"]
+    G --> LIS["QueryLifecycleListener<br/>parse -> log -> bounded in-memory projection (1000 jobs, LRU)"]
+```
+
+| Concern | Implementation |
+|---|---|
+| Topic | `query.events` — `NewTopic`, 1 partition, 1 replica. |
+| Events | `QUERY_REQUESTED`, `QUERY_STARTED`, `QUERY_COMPLETED` (carries `rowCount`), `QUERY_FAILED` (carries the safe message). |
+| Message | `QueryEvent` record — `{ eventType, jobId, timestamp, rowCount?, errorMessage? }`, JSON, `@JsonInclude(NON_NULL)`. |
+| Key | `jobId` — all events for one query stay ordered within the partition. |
+| Consumer | One `@KafkaListener` (`QueryLifecycleListener`), group `querypilot-lifecycle`, `auto-offset-reset = earliest`. Logs each event and keeps the latest event per job in a bounded in-memory map. Never runs SQL, calls Gemini, or mutates `QueryJob`. |
+| Send failures | Logged and swallowed — they never affect the `QueryJob` outcome or the API response (**best-effort delivery**). |
+
+**Not used:** ZooKeeper, Avro, Schema Registry, Kafka Streams, Kafka Connect.
+
+---
+
+## RabbitMQ vs Kafka
+
+| Concern | RabbitMQ | Kafka |
+|---|---|---|
+| Role | Work / command dispatch | Lifecycle / event stream |
+| Main object | `query.process` queue (+ `query.process.dlq`) | `query.events` topic |
+| Consumer behaviour | A worker **performs** the job | A consumer **observes** events |
+| Drives `QueryJob` state | **Yes** (via `QueryJobProcessor`) | **No** |
+| Payload | `QueryCommand { jobId, question }` | `QueryEvent { eventType, jobId, timestamp, rowCount?, errorMessage? }` |
+| Retry behaviour | One redelivery → dead-letter queue | Best-effort publish (failure logged, event dropped) |
+| Key | `correlationId` = `jobId` | `jobId` |
+
+---
+
+## API Reference
+
+Base path `/api/v1`. Every endpoint except `/auth/**` and Swagger requires `Authorization: Bearer <jwt>`.
+
+| Method + path | Purpose |
+|---|---|
+| `POST /auth/register` | Create a user account |
+| `POST /auth/login` | Obtain a JWT access token |
+| **`POST /query/generate`** | **V1 — synchronous** NL2SQL: generate, validate, execute, return the result inline |
+| `POST /query/export/csv` · `POST /query/export/excel` | Run a question and download the result as CSV / XLSX |
+| **`POST /queries`** | **V2 — asynchronous**: create a `QueryJob`, return `202` + `jobId` |
+| **`GET /queries/{id}`** | **V2 — asynchronous**: poll a job's status / result |
+| `GET /history` · `GET /history/{id}` · `DELETE /history/{id}` | Per-user query history |
+| `POST /saved-queries` · `GET /saved-queries` · `GET /saved-queries/{id}` · `PUT /saved-queries/{id}` · `DELETE /saved-queries/{id}` | Saved queries |
+| `GET /metadata/schemas` · `GET /metadata/schemas/{schema}` · `GET /metadata/tables/{schema}/{table}` · `GET /metadata/health` | Live PostgreSQL metadata discovery |
+| `POST /prompt/build` | Build the metadata-grounded prompt for a question (no LLM call) |
+| Swagger UI | `http://localhost:8080/swagger-ui/index.html` · OpenAPI: `/v3/api-docs` |
+
+---
+
+## Data & Persistence
+
+PostgreSQL is the single application datastore. JPA entities:
+
+| Entity | Table | Purpose |
+|---|---|---|
+| `User` | `users` | Accounts (BCrypt password hash, role, provider) |
+| `QueryHistory` | `query_history` | One row per successful V1 execution, per user |
+| `SavedQuery` | `saved_queries` | User-saved questions/SQL, independent of history |
+| `QueryJob` | `query_job` | Phase 2 async job — `jobId` (UUID), owner, status, `result_json`, `error_message`, timestamps |
+
+Schema is created by Hibernate (`ddl-auto: update` in dev, `create-drop` on H2 for tests). Tests use an in-memory H2 database in PostgreSQL-compatibility mode.
+
+---
+
+## Local Infrastructure (Docker Compose)
+
+`docker/docker-compose.yml`:
+
+| Service | Image | Ports | Notes |
+|---|---|---|---|
+| `postgres` | `postgres:16-alpine` | `5432` | DB `querypilot`, user/password `postgres` / `postgres`, named volume, healthcheck |
+| `rabbitmq` | `rabbitmq:3.13-management-alpine` | `5672`, `15672` | Management UI on `15672`. Queues are created by the app (`RabbitAdmin`), not pre-declared. |
+| `kafka` | `apache/kafka:3.8.0` | `9092` | **KRaft mode — single node, no ZooKeeper.** `replication.factor = 1`. |
+| `kafka-ui` | `provectuslabs/kafka-ui:v0.7.2` | `8085` → `8080` | Optional — for watching `query.events` during a demo. Not required by the app. |
+
+### Baseline mode — `querypilot.messaging.enabled=false` (default)
+
+- PostgreSQL required. **RabbitMQ and Kafka are not required.**
+- `RabbitAutoConfiguration` and `KafkaAutoConfiguration` are excluded and only imported by the `@ConditionalOnProperty(enabled=true)` configs → no connection factory, no `KafkaTemplate`, **no broker connection attempt**.
+- The async API still works via `InProcessQueryJobDispatcher` (a bounded `ThreadPoolTaskExecutor`); lifecycle events are dropped (`NoOpQueryEventEmitter`).
+
+### Enhanced mode — `querypilot.messaging.enabled=true`
+
+- PostgreSQL + RabbitMQ + Kafka required (Kafka UI optional).
+- `RabbitQueryJobDispatcher` + `QueryJobRabbitConsumer` + `KafkaQueryEventEmitter` + `QueryLifecycleListener` become active; the in-process dispatcher and no-op emitter are not created.
+
+---
+
+## Configuration
+
+Environment variables (defaults shown; use your own secrets):
+
+```bash
+# Phase 2 switch
+QUERYPILOT_MESSAGING_ENABLED=false
+
+# RabbitMQ (only used when messaging enabled)
+SPRING_RABBITMQ_HOST=localhost
+SPRING_RABBITMQ_PORT=5672
+SPRING_RABBITMQ_USERNAME=guest
+SPRING_RABBITMQ_PASSWORD=guest
+
+# Kafka (only used when messaging enabled)
+SPRING_KAFKA_BOOTSTRAP_SERVERS=localhost:9092
+SPRING_KAFKA_CONSUMER_GROUP_ID=querypilot-lifecycle
+
+# Database (dev profile: URL/username default to localhost/postgres; password is required)
+SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/querypilot
+SPRING_DATASOURCE_USERNAME=postgres
+SPRING_DATASOURCE_PASSWORD=<your-postgres-password>
+
+# Auth (dev profile has an insecure fallback; set a real one for anything real)
+JWT_SECRET=<hs256-signing-secret>
+JWT_EXPIRATION=900000
+JWT_ISSUER=QueryPilot
+
+# LLM
+GEMINI_API_KEY=<google-gemini-api-key>
+GEMINI_MODEL=gemini-flash-latest
+
+# Misc
+SERVER_PORT=8080
+SPRING_PROFILES_ACTIVE=dev
+```
+
+Secrets are never committed; `.env` is gitignored.
+
+---
+
+## Local Setup
+
+### V1 (baseline — PostgreSQL only)
+
+```bash
+# from the repository root
+cd backend
+
+SPRING_DATASOURCE_PASSWORD=<your-postgres-password> \
+JWT_SECRET=<hs256-secret> \
+GEMINI_API_KEY=<gemini-key> \
+mvn spring-boot:run
+```
+
+The API starts on `http://localhost:8080`. Swagger UI: `http://localhost:8080/swagger-ui/index.html`.
+
+### V2 (enhanced — with brokers)
+
+```bash
+# from the repository root
+docker compose -f docker/docker-compose.yml up -d      # postgres + rabbitmq + kafka + kafka-ui
+
+cd backend
+QUERYPILOT_MESSAGING_ENABLED=true \
+SPRING_DATASOURCE_PASSWORD=postgres \
+JWT_SECRET=<hs256-secret> \
+GEMINI_API_KEY=<gemini-key> \
+mvn spring-boot:run
+```
+
+- RabbitMQ Management UI: `http://localhost:15672` (`guest` / `guest`)
+- Kafka UI: `http://localhost:8085`
+
+### Frontend
+
+```bash
+cd frontend
+npm install
+npm start          # ng serve on http://localhost:4200
+```
+
+The dev server proxies `/api` to `http://localhost:8080` (see `frontend/proxy.conf.json`).
+
+---
+
+## Testing
+
+```bash
+cd backend
+mvn -B -ntp clean test
+```
+
+**Current result: 47 tests · 0 failures · 0 errors · 0 skipped.**
+
+### Automated tests
+
+Run against **H2**, **Mockito mocks** of `KafkaTemplate` / `RabbitTemplate` / AMQP `Channel`, and Spring's `ApplicationContextRunner` — **no real broker, no Docker, no Gemini call**.
+
+| Area | Coverage |
+|---|---|
+| QueryJob state machine | legal / illegal transitions enforced by the entity |
+| Async API | `202` + `Location` + body · `400` blank · `401` unauthenticated (POST + GET) · `200` GET · `404` unknown / not-owned |
+| Security / ownership | one user cannot read another user's job; safe error messages; no leak of provider/DB detail |
+| V1 regression | `POST /api/v1/query/generate` still returns the V1 contract and still requires auth |
+| RabbitMQ dispatcher | publishes `QueryCommand` to `query.process`; publish failure → job `FAILED` |
+| RabbitMQ consumer | ack after success; nack + requeue on first infra failure; nack (no requeue) + mark `FAILED` on redelivery |
+| Kafka publisher | each event type serialized to JSON, sent to `query.events`, keyed by `jobId` |
+| Kafka consumer | consumes events, projects latest-per-job, ignores unparseable payloads |
+| Broker-disabled config | full context loads with no `ConnectionFactory` / `KafkaTemplate` / `ProducerFactory`; in-process + no-op beans only |
+| In-process E2E | `@SpringBootTest`: submit → `PENDING` → `RUNNING` → `COMPLETED` / `FAILED` (with a mocked `QueryService`) |
+
+### Live smoke test
+
+A separate manual run against **real local PostgreSQL + RabbitMQ + Kafka** (see *Live Verification* below). The automated broker tests use mocks and are **not** a live-broker integration test.
+
+---
+
+## Live Verification
+
+A real local smoke test was run with `QUERYPILOT_MESSAGING_ENABLED=true` against running PostgreSQL, RabbitMQ, and Kafka.
+
+**Verified live:**
+
+- PostgreSQL reachable; `QueryJob` rows persisted with timestamps.
+- `POST /api/v1/queries` → `202` with `jobId` and `Location` header.
+- RabbitMQ `query.process`: message **published → consumed → acknowledged**; `messages_ready = 0`, `messages_unacknowledged = 0`; `query.process.dlq` **empty**; one consumer running.
+- Kafka `query.events`: three records, **all keyed by `jobId`**, in order — `QUERY_REQUESTED` → `QUERY_STARTED` → `QUERY_FAILED`. Payloads contained only `{ eventType, jobId, timestamp }` plus a safe `errorMessage`; **no credentials, no SQL, no stack traces, no result rows**.
+- `QueryJob` transitions observed live: `PENDING` → `RUNNING` → `FAILED`.
+- V1: `POST /api/v1/query/generate` responded **synchronously** (no `jobId`, no `Location`), with the standard envelope and a safe message — confirming V1 is **not** routed through the async path.
+
+**Limitation — the Gemini `COMPLETED` path was NOT live-verified.** The smoke-test environment had no working `GEMINI_API_KEY` / outbound Gemini access, so the live job ended in `FAILED`. The failure was handled correctly and safely at every layer (safe messages, correct HTTP status, correct job state, correct events, correct RabbitMQ ack). The end-to-end `Gemini → SQLValidator → PostgreSQL → COMPLETED` result is covered by **automated tests only** (with a mocked `QueryService`) and has not been observed against a real Gemini call in this run.
+
+---
+
+## Security
+
+1. **JWT** protects every endpoint except `/auth/**` and Swagger; passwords are BCrypt-hashed.
+2. **`QueryJob` reads are owner-scoped** — the owner email comes from the JWT `SecurityContext`; a non-owner gets `404`.
+3. **LLM output always passes `SQLValidator`** before execution — a single read-only `SELECT` or it is rejected.
+4. **`QueryExecutionService` performs the database execution** — via `DatabaseClient` / `PostgresDatabaseClient` (`JdbcTemplate`).
+5. **Async code does not use LLM/database classes directly** — dispatchers, the RabbitMQ consumer, and `QueryJobProcessor` call `QueryService` only; there is no `LLM → PostgreSQL` shortcut.
+6. **Broker payloads carry metadata only:**
+
+   ```text
+   RabbitMQ  QueryCommand { jobId, question }
+   Kafka     QueryEvent   { eventType, jobId, timestamp, rowCount?, errorMessage? }
+   ```
+
+   No API keys, no database credentials, no stack traces, no raw SQL, no full query result sets. Completed results live only in `query_job.result_json` and are returned only via the authenticated, owner-scoped `GET`.
+
+---
+
+## Engineering Design Decisions
+
+- **V1 stays stable.** The synchronous endpoint and its pipeline classes are untouched; a regression test guards the contract.
+- **Phase 2 is additive.** New packages, new endpoints, new config — nothing V1 depends on changed.
+- **Two brokers, two clear jobs.** RabbitMQ for work dispatch (a worker acts, acks, retries, dead-letters); Kafka for lifecycle events (consumers observe, replayable, keyed for ordering).
+- **One processing core.** Both the in-process executor and the RabbitMQ consumer call the same `QueryJobProcessor`, which calls the same `QueryService`. The NL2SQL logic exists once.
+- **`SQLValidator` is mandatory** on every path.
+- **Messaging is fully optional.** With one flag off, no broker code loads and no connection is attempted — V1 runs on PostgreSQL alone.
+- **Local-first.** KRaft Kafka (no ZooKeeper), single-node everything, Docker Compose. Scope deliberately excludes distributed-systems machinery (outbox, exactly-once, Schema Registry, Streams, microservices) that a single-service portfolio project does not need.
+
+---
+
+## Current Limitations
+
+- Single Spring Boot service; single-node local Kafka; one Kafka partition.
+- Kafka publication is **best-effort** — a failed send logs and drops the event (no transactional outbox).
+- RabbitMQ retry is a **single redelivery**; the DLQ is **passive** (no automatic reprocessing or alerting).
+- `QueryJob` results are stored locally as JSON with no size cap or retention policy.
+- No SSE / live-streaming endpoint — clients poll.
+- The lifecycle projection is in-memory (bounded, LRU) and is lost on restart; it has no read endpoint.
+- The live `COMPLETED` (successful Gemini) path was not verified in the current smoke-test environment (see *Live Verification*).
+
+These are scoping choices for a local, single-service demo, not defects.
+
+---
+
+## Future Roadmap
+
+**None of the following is implemented.**
+
+- SSE / live query-status streaming (`GET /api/v1/queries/{id}/stream`).
+- Stronger delivery guarantees — transactional outbox / publisher confirms.
+- A persistent lifecycle projection with its own read API.
+- Richer observability (metrics, dashboards, DLQ alerting).
+- An optional local LLM provider alongside Gemini.
 
 ---
 
 ## Repository Structure
 
-```mermaid
-flowchart TD
-    Root[QueryPilot] --> Backend[backend/]
-    Root --> Frontend[frontend/]
-    Root --> Docs[docs/]
-    Root --> Docker[docker/]
+```text
+Spring_backend_based_NLP-AI/
+├── backend/                         Spring Boot 3.2.4 application
+│   ├── pom.xml
+│   └── src/
+│       ├── main/java/com/querypilot/
+│       │   ├── controller/          AuthController, QueryController (V1),
+│       │   │                        QueryJobController (V2), Metadata/Prompt/History/SavedQuery
+│       │   ├── service/ (+impl/)     QueryService (NL2SQL core), Auth, Metadata, Prompt, History, ...
+│       │   ├── query/job/            Phase 2: QueryJob, state machine, dispatchers,
+│       │   │                        QueryJobProcessor, RabbitMQ config + consumer,
+│       │   │                        Kafka config + emitter + QueryLifecycleListener
+│       │   ├── client/              LLMClient/GeminiClient, DatabaseClient/PostgresDatabaseClient, MetadataClient
+│       │   ├── validator/           SQLValidator / DefaultSQLValidator
+│       │   ├── config/              JWT, Gemini, OpenAPI, MessagingProperties
+│       │   ├── dto/ · entity/ · repository/ · security/ · exception/ · export/ · prompt/
+│       └── test/java/com/querypilot/  47 tests (JUnit 5, Mockito, H2, ApplicationContextRunner)
+├── frontend/                        Angular 19 + Angular Material client
+├── docker/
+│   └── docker-compose.yml           postgres · rabbitmq · kafka (KRaft) · kafka-ui
+├── docs/
+│   └── architecture/phase-2.md      detailed Phase 2 design notes
+└── README.md
 ```
 
-| Folder | Purpose |
-|---|---|
-| [`backend/`](backend/README.md) | Spring Boot backend — application code, configuration, and tests |
-| `frontend/` | Angular client application (not yet started) |
-| `docs/` | Project documentation — HLD, LLD, API reference, roadmap (added incrementally) |
-| `docker/` | Container and deployment configuration (not yet started) |
-
-### Backend Package Layout
-
-`backend/src/main/java/com/querypilot/`
-
-| Package | Responsibility |
-|---|---|
-| `client` | Outbound clients for external integrations — `LLMClient` / `GeminiClient`, `MetadataClient` / `PostgresMetadataClient`, `DatabaseClient` / `PostgresDatabaseClient` |
-| `config` | Spring configuration and `@ConfigurationProperties` (JWT, Gemini, OpenAPI) |
-| `constant` | Centralized application, API, and security constants |
-| `controller` | REST controllers (`AuthController`, `MetadataController`, `PromptController`, `QueryController`, `QueryHistoryController`, `SavedQueryController`) |
-| `dto` | Request/response DTOs, kept provider- and layer-neutral |
-| `entity` | JPA entities |
-| `exception` | Custom exceptions and the global `@RestControllerAdvice` handler |
-| `export` | Plain, dependency-free CSV/Excel renderers (`CsvExporter`, `ExcelExporter`) — not Spring beans |
-| `mapper` | Entity ↔ DTO mapping |
-| `prompt` | Prompt construction logic for the Prompt Engine |
-| `repository` | Spring Data JPA repositories |
-| `security` | Spring Security configuration and the JWT filter chain |
-| `service` | Business logic interfaces and implementations |
-| `util` | Shared utilities |
-| `validator` | SQL validation (`SQLValidator` / `DefaultSQLValidator`) |
-
-See [`backend/README.md`](backend/README.md) for the backend's internal package layout, configuration, and run instructions.
-
 ---
 
-## Technology Stack
+## Current Status
 
-**Backend**
+**V1** — stable synchronous NL2SQL application (Java 21, Spring Boot 3.2.4, Angular 19, PostgreSQL, JWT, Gemini, metadata-grounded generation, SQL validation, read-only execution, history, saved queries, export, metadata APIs).
 
-| Concern | Choice |
-|---|---|
-| Language | Java 21 |
-| Framework | Spring Boot |
-| Security | Spring Security |
-| Persistence | Spring Data JPA |
-| API Documentation | springdoc-openapi (Swagger UI) |
-| Spreadsheet Export | Apache POI |
+**Phase 2** — implemented asynchronous / event-driven enhancement: `QueryJob` + state machine, async API with an in-process fallback, RabbitMQ work dispatch with manual ack / redelivery / DLQ, Kafka lifecycle events with one consumer, a local Docker Compose stack, and a messaging feature flag.
 
-**Database**
+**Verification** — 47 automated tests passing; a real local PostgreSQL + RabbitMQ + Kafka smoke test completed (RabbitMQ publish → consume → ack verified; Kafka lifecycle events verified; V1 verified independently; async API verified; `PENDING → RUNNING → FAILED` observed live). A live successful Gemini generation was **not** verified in this environment (no Gemini key) — the `COMPLETED` path is covered by automated tests.
 
-| Concern | Choice |
-|---|---|
-| Primary | PostgreSQL |
-| Testing | H2 (in-memory) |
+**Branches**
 
-**Authentication**
-
-| Concern | Choice |
-|---|---|
-| Mechanism | JWT |
-
-**AI**
-
-| Concern | Choice |
-|---|---|
-| Provider | Google Gemini |
-
-**Build**
-
-| Concern | Choice |
-|---|---|
-| Tool | Maven |
-
----
-
-## Development Roadmap
-
-**Completed**
-
-- ✓ Sprint 1.1 – Foundation
-- ✓ Sprint 1.2 – Infrastructure & Security
-- ✓ Sprint 1.3 – User Management
-- ✓ Sprint 1.4 – Authentication
-- ✓ Sprint 1.5 – JWT Authentication
-- ✓ Sprint 1.6 – Metadata Discovery
-- ✓ Sprint 1.7 – Prompt Engine
-- ✓ Sprint 1.8 – Gemini Integration
-- ✓ Sprint 1.9 – SQL Validation
-- ✓ Sprint 2.0 – SQL Execution
-- ✓ Sprint 2.1 – Query History
-- ✓ Sprint 2.2 – Saved Queries
-- ✓ Sprint 2.3 – Export Query Results
-- ✓ v2.4 RC – Backend Stabilization & OpenAPI Documentation
-
-**Upcoming**
-
-- Angular Frontend
-- Deployment (Docker)
-
-### Phase 2 — event-driven NL2SQL (in progress)
-
-Phase 2 is an **additive** evolution toward an asynchronous architecture,
-developed on the `feature/phase2-event-driven-nl2sql` branch. `main` remains the
-stable **V1** baseline — the synchronous `POST /api/v1/query/generate` flow is
-unchanged at every step.
-
-- **Step 1** (done) — `querypilot.messaging.enabled` runtime boundary (default `false`).
-- **Step 2** (done) — async query job API: `POST /api/v1/queries` returns `202`
-  with a job id; `GET /api/v1/queries/{id}` polls status/result.
-- **Step 3** (done) — with `querypilot.messaging.enabled=true`, `POST /api/v1/queries`
-  dispatches via **RabbitMQ** (`query.process` queue, manual ack, one retry,
-  dead-letter queue); a consumer runs the existing `QueryService` pipeline.
-  With the flag `false` (default) the same API runs in-process with **no broker**.
-- **Step 4** (done) — when enabled, the query-job flow also publishes lifecycle
-  events (`QUERY_REQUESTED` / `STARTED` / `COMPLETED` / `FAILED`, JSON, keyed by
-  `jobId`) to the **Kafka** `query.events` topic; one consumer keeps a
-  lightweight lifecycle projection. **RabbitMQ = work dispatch, Kafka = event
-  stream.** Kafka never runs SQL or drives job state.
-- **Step 5** (not implemented) — SSE.
-
-The default configuration needs **no broker**. RabbitMQ + Kafka are required only
-when `querypilot.messaging.enabled=true` (see [`docker/docker-compose.yml`](docker/docker-compose.yml)
-— Kafka runs in KRaft mode, no ZooKeeper). SSE does not exist yet.
-See [`docs/architecture/phase-2.md`](docs/architecture/phase-2.md).
-
----
-
-## Project Status
-
-**Current version:** v2.4-RC (Release Candidate)
-**Progress:** Backend feature-complete for the initial release; frontend integration is next.
-
-The backend platform is complete end-to-end: authentication, metadata discovery, AI-powered SQL generation, validation, execution, query history, saved queries, and result export are all implemented and working together behind a single, JWT-secured, OpenAPI-documented REST API. This release candidate focused on stabilization — API consistency, exception-handling review, DTO review, code cleanup, and Swagger documentation — in preparation for Angular frontend integration.
-
----
-
-## API Documentation
-
-With the backend running, the full interactive API reference is available at:
-
-- Swagger UI: `http://localhost:8080/swagger-ui/index.html`
-- Raw OpenAPI document: `http://localhost:8080/v3/api-docs`
-
-Every endpoint except `/api/v1/auth/register` and `/api/v1/auth/login` requires a JWT bearer token — obtain one via `/api/v1/auth/login` and use Swagger UI's **Authorize** button to apply it to subsequent requests.
-
----
-
-## Documentation
-
-Project documentation lives in [`docs/`](docs/). Detailed material — High-Level Design, Low-Level Design, API reference, security model, deployment guide, and roadmap — will be added gradually as development progresses.
-
----
-
-## Getting Started
-
-```sh
-# Clone the repository
-git clone https://github.com/the-illuminatus/Spring_backend_based_NLP-AI.git
-cd Spring_backend_based_NLP-AI/backend
-
-# Build
-mvn clean install
-
-# Run
-mvn spring-boot:run
-```
-
-For configuration, environment variables, and database setup, see [`backend/README.md`](backend/README.md).
-
----
-
-## Contributing
-
-Contributions are welcome. If you're interested in helping shape QueryPilot, please open an issue to discuss the change before submitting a pull request.
+- `main` — stable V1 baseline.
+- `feature/phase2-event-driven-nl2sql` — Phase 2 implementation. **Not merged into `main`.**
 
 ---
 
