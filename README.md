@@ -226,20 +226,23 @@ See [`backend/README.md`](backend/README.md) for the backend's internal package 
 
 ### Phase 2 — event-driven NL2SQL (in progress)
 
-Phase 2 is an **additive** evolution toward an asynchronous, event-driven
-architecture (async query jobs, RabbitMQ, Kafka, SSE). It is developed on the
-`feature/phase2-event-driven-nl2sql` branch; `main` remains the stable **V1**
-baseline.
+Phase 2 is an **additive** evolution toward an asynchronous architecture,
+developed on the `feature/phase2-event-driven-nl2sql` branch. `main` remains the
+stable **V1** baseline — the synchronous `POST /api/v1/query/generate` flow is
+unchanged at every step.
 
-The application runs in two modes, selected by `querypilot.messaging.enabled`
-(env `QUERYPILOT_MESSAGING_ENABLED`, default **`false`**):
+- **Step 1** (done) — `querypilot.messaging.enabled` runtime boundary (default `false`).
+- **Step 2** (done) — async query job API: `POST /api/v1/queries` returns `202`
+  with a job id; `GET /api/v1/queries/{id}` polls status/result.
+- **Step 3** (done) — with `querypilot.messaging.enabled=true`, `POST /api/v1/queries`
+  dispatches via **RabbitMQ** (`query.process` queue, manual ack, one retry,
+  dead-letter queue); a consumer runs the existing `QueryService` pipeline.
+  With the flag `false` (default) the same API runs in-process with **no broker**.
+- **Steps 4–5** (not implemented) — a Kafka lifecycle event stream, then SSE.
 
-- **`false` — V1 baseline mode:** the current synchronous NL2SQL flow only.
-  PostgreSQL + Spring Boot, no message broker, no extra infrastructure.
-- **`true` — enhanced mode:** *not implemented yet.* Will add the asynchronous
-  path without changing the synchronous one.
-
-See [`docs/architecture/phase-2.md`](docs/architecture/phase-2.md).
+The default configuration needs **no broker**. RabbitMQ is required only when
+`querypilot.messaging.enabled=true` (see [`docker/docker-compose.yml`](docker/docker-compose.yml)).
+Kafka does not exist yet. See [`docs/architecture/phase-2.md`](docs/architecture/phase-2.md).
 
 ---
 

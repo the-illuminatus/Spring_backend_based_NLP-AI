@@ -5,6 +5,17 @@ spring:
     active: ${SPRING_PROFILES_ACTIVE:dev}
   jpa:
     open-in-view: false
+  autoconfigure:
+    # RabbitMQ auto-configuration is imported explicitly by
+    # QueryJobMessagingConfig only when querypilot.messaging.enabled=true, so
+    # baseline mode never creates a connection factory or attempts a connection.
+    exclude:
+      - org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration
+  rabbitmq:
+    host: ${SPRING_RABBITMQ_HOST:localhost}
+    port: ${SPRING_RABBITMQ_PORT:5672}
+    username: ${SPRING_RABBITMQ_USERNAME:guest}
+    password: ${SPRING_RABBITMQ_PASSWORD:guest}
 
 server:
   port: ${SERVER_PORT:8080}
@@ -22,8 +33,11 @@ gemini:
 
 querypilot:
   messaging:
-    # Phase 2 activation switch. Default false = V1 baseline mode (synchronous
-    # NL2SQL only, no message broker). Phase 2 (async query jobs, RabbitMQ,
-    # Kafka, SSE) is NOT implemented yet — enabling this currently has no
-    # effect. See docs/architecture/phase-2.md.
+    # Phase 2 async-transport switch.
+    #   false (default) → in-process executor, no broker, no RabbitMQ connection.
+    #   true            → POST /api/v1/queries dispatches via RabbitMQ (queue
+    #                     "query.process"); a consumer runs the existing
+    #                     QueryService pipeline. Requires a running RabbitMQ.
+    # The V1 synchronous endpoint POST /api/v1/query/generate is unaffected
+    # either way. Kafka / SSE are not implemented. See docs/architecture/phase-2.md.
     enabled: ${QUERYPILOT_MESSAGING_ENABLED:false}

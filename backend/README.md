@@ -81,7 +81,8 @@ All endpoints are versioned under `/api/v1`. Every endpoint except `/auth/regist
 | Authentication | `POST /auth/register`, `POST /auth/login` |
 | Metadata | `GET /metadata/schemas`, `GET /metadata/schemas/{schema}`, `GET /metadata/tables/{schema}/{table}`, `GET /metadata/health` |
 | Prompt Engine | `POST /prompt/build` |
-| Query | `POST /query/generate`, `POST /query/export/csv`, `POST /query/export/excel` |
+| Query (V1, synchronous) | `POST /query/generate`, `POST /query/export/csv`, `POST /query/export/excel` |
+| Query Jobs (Phase 2, async) | `POST /queries` → `202` with a job id; `GET /queries/{id}` to poll status/result. In-process by default; via RabbitMQ when `querypilot.messaging.enabled=true`. |
 | Query History | `GET /history`, `GET /history/{id}`, `DELETE /history/{id}` |
 | Saved Queries | `POST /saved-queries`, `GET /saved-queries`, `GET /saved-queries/{id}`, `PUT /saved-queries/{id}`, `DELETE /saved-queries/{id}` |
 
@@ -116,18 +117,30 @@ All configuration is environment-driven — no secrets are hardcoded. The active
 | `GEMINI_MODEL`                | common    | Gemini model name                      | `gemini-1.5-flash`                              |
 | `GEMINI_ENDPOINT`             | common    | Gemini API base URL                    | `https://generativelanguage.googleapis.com/v1beta/models` |
 | `GEMINI_TIMEOUT`              | common    | Gemini request timeout, in milliseconds | `15000`                                        |
-| `QUERYPILOT_MESSAGING_ENABLED` | common  | Phase 2 activation switch. `false` = V1 baseline mode (synchronous NL2SQL, no broker). Phase 2 is not implemented yet. See [`docs/architecture/phase-2.md`](../docs/architecture/phase-2.md). | `false` |
+| `QUERYPILOT_MESSAGING_ENABLED` | common  | `false` (default) → async query jobs run in-process, no broker. `true` → `POST /api/v1/queries` dispatches via RabbitMQ. See [`docs/architecture/phase-2.md`](../docs/architecture/phase-2.md). | `false` |
+| `SPRING_RABBITMQ_HOST` / `_PORT` / `_USERNAME` / `_PASSWORD` | common | RabbitMQ connection — only used when messaging is enabled | `localhost` / `5672` / `guest` / `guest` |
 
 In the `prod` profile, the datasource variables have **no defaults** — the application will fail fast at startup if they are not supplied, rather than silently falling back to insecure values.
 
 ### V1 baseline vs. Phase 2
 
 `main` is the stable **V1** baseline: synchronous NL2SQL, PostgreSQL, Gemini,
-no message broker. Phase 2 (asynchronous query jobs, RabbitMQ, Kafka, SSE) is
-an additive evolution on the `feature/phase2-event-driven-nl2sql` branch and is
-**not implemented yet**. It is gated behind `querypilot.messaging.enabled`
-(default `false`); enabling it currently has no effect. Full details:
-[`docs/architecture/phase-2.md`](../docs/architecture/phase-2.md).
+no message broker. Phase 2 is an **additive** evolution on the
+`feature/phase2-event-driven-nl2sql` branch — the V1 synchronous endpoint
+`POST /api/v1/query/generate` is unchanged throughout:
+
+- **Step 1** (done) — the `querypilot.messaging.enabled` runtime boundary.
+- **Step 2** (done) — the asynchronous query job API (`POST /api/v1/queries`,
+  `GET /api/v1/queries/{id}`), running on a bounded in-process executor.
+- **Step 3** (done) — a **RabbitMQ** transport for that API, active when
+  `querypilot.messaging.enabled=true`: publish to `query.process`, a consumer
+  runs the existing `QueryService` pipeline with manual ack, one retry, and a
+  dead-letter queue. With the flag `false` the in-process executor is used and
+  no RabbitMQ connection is made. Start a local broker with
+  [`docker/docker-compose.yml`](../docker/docker-compose.yml).
+- **Steps 4–5** (not implemented) — a Kafka lifecycle event stream, then SSE.
+
+Full details: [`docs/architecture/phase-2.md`](../docs/architecture/phase-2.md).
 
 ## Running the Project
 

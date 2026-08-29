@@ -1,0 +1,46 @@
+# Local infrastructure for QueryPilot Phase 2 (Step 3 — RabbitMQ).
+#
+# Baseline / V1 mode needs only PostgreSQL. RabbitMQ is required only when
+# running with querypilot.messaging.enabled=true.
+#
+#   docker compose -f docker/docker-compose.yml up -d
+#
+# Then run the backend with:
+#   SPRING_DATASOURCE_PASSWORD=postgres \
+#   QUERYPILOT_MESSAGING_ENABLED=true \
+#   JWT_SECRET=... GEMINI_API_KEY=... mvn -f backend spring-boot:run
+#
+# RabbitMQ management UI: http://localhost:15672  (guest / guest)
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: querypilot-postgres
+    environment:
+      POSTGRES_DB: querypilot
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - querypilot-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d querypilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: querypilot-rabbitmq
+    ports:
+      - "5672:5672"      # AMQP
+      - "15672:15672"    # management UI
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+volumes:
+  querypilot-postgres-data:

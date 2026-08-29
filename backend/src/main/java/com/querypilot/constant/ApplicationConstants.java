@@ -53,6 +53,14 @@ public final class ApplicationConstants {
     public static final String HISTORY_NOT_FOUND_MESSAGE = "The requested query history entry could not be found.";
     public static final String HISTORY_DELETED_SUCCESS_MESSAGE = "Query history entry deleted successfully.";
 
+    // Asynchronous query job messages (Phase 2, in-process)
+    public static final String QUERY_JOB_ACCEPTED_MESSAGE = "Query job accepted for processing.";
+    public static final String QUERY_JOB_NOT_FOUND_MESSAGE = "The requested query job could not be found.";
+    public static final String QUERY_JOB_PROCESSING_FAILED_MESSAGE =
+            "The query could not be processed. Please try again.";
+    public static final String QUERY_JOB_BUSY_MESSAGE =
+            "The service is busy. Please try again shortly.";
+
     // Saved query domain messages
     public static final String SAVED_QUERY_NOT_FOUND_MESSAGE = "The requested saved query could not be found.";
     public static final String SAVED_QUERY_TITLE_DUPLICATE_MESSAGE = "You already have a saved query with this title.";

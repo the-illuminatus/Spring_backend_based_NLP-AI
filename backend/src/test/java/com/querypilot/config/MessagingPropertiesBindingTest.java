@@ -13,10 +13,18 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@link MessagingProperties} from configuration. The default (disabled) case
  * is covered by {@link MessagingPropertiesTest} and by the application starting
  * normally in every other {@code @SpringBootTest}.
+ *
+ * <p>{@code enabled=true} activates the RabbitMQ wiring; the listener container
+ * is kept from starting here since no broker is running under test. Full
+ * enabled/disabled bean wiring is covered by
+ * {@code com.querypilot.query.job.MessagingDispatchWiringTest}.
  */
 @SpringBootTest
 @ActiveProfiles("test")
-@TestPropertySource(properties = "querypilot.messaging.enabled=true")
+@TestPropertySource(properties = {
+        "querypilot.messaging.enabled=true",
+        "spring.rabbitmq.listener.simple.auto-startup=false"
+})
 class MessagingPropertiesBindingTest {
 
     @Autowired
