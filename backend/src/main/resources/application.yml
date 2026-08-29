@@ -45,11 +45,13 @@ gemini:
 
 querypilot:
   messaging:
-    # Phase 2 async-transport switch.
-    #   false (default) → in-process executor, no broker, no RabbitMQ connection.
-    #   true            → POST /api/v1/queries dispatches via RabbitMQ (queue
-    #                     "query.process"); a consumer runs the existing
-    #                     QueryService pipeline. Requires a running RabbitMQ.
+    # Phase 2 async-transport switch for POST /api/v1/queries.
+    #   false (default) → in-process executor; no broker; RabbitMQ and Kafka
+    #                     auto-configuration excluded, no connection attempted.
+    #   true            → work dispatched via RabbitMQ (queue "query.process",
+    #                     a consumer runs the existing QueryService pipeline)
+    #                     and lifecycle events published to Kafka (topic
+    #                     "query.events"). Requires a running RabbitMQ + Kafka.
     # The V1 synchronous endpoint POST /api/v1/query/generate is unaffected
-    # either way. Kafka / SSE are not implemented. See docs/architecture/phase-2.md.
+    # either way. SSE is not implemented. See docs/architecture/phase-2.md.
     enabled: ${QUERYPILOT_MESSAGING_ENABLED:false}

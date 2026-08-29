@@ -6,13 +6,14 @@ import com.querypilot.dto.response.QueryJobResponse;
 /**
  * Owns creation and retrieval of asynchronous {@link QueryJob}s.
  *
- * <p>{@link #submit(String)} persists a {@code PENDING} job and hands
- * processing to the in-process executor ({@link QueryJobWorker}); state
- * transitions are the worker's responsibility. All read access is scoped to
- * the authenticated user.
+ * <p>{@link #submit(String)} persists a {@code PENDING} job and hands it to the
+ * active {@link QueryJobDispatcher} (in-process executor by default, RabbitMQ
+ * when {@code querypilot.messaging.enabled=true}); state transitions are then
+ * driven by {@link QueryJobProcessor}. All read access is scoped to the
+ * authenticated user.
  *
  * <p>This service never generates, validates, or executes SQL itself — the
- * worker invokes the existing {@link com.querypilot.service.QueryService}
+ * processor invokes the existing {@link com.querypilot.service.QueryService}
  * pipeline for that, so the {@code LLM -> SQLValidator -> execution} boundary
  * is unchanged.
  */

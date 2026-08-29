@@ -13,8 +13,9 @@ import java.util.Set;
  * </pre>
  *
  * {@code PENDING -> FAILED} exists only for the case where the job is
- * persisted but the in-process executor rejects the task (or it is never
- * picked up); it is not a path application code takes deliberately.
+ * persisted but never dispatched — the in-process executor rejects the task,
+ * or the RabbitMQ publish fails; it is not a path application code takes
+ * deliberately.
  */
 public enum QueryJobStatus {
 

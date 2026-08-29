@@ -43,7 +43,8 @@ public class QueryJobController {
 
     @PostMapping
     @Operation(summary = "Create an asynchronous query job",
-            description = "Validates the question, creates a PENDING job, submits it to the in-process executor, "
+            description = "Validates the question, creates a PENDING job, hands it to the active transport "
+                    + "(in-process executor by default, or RabbitMQ when querypilot.messaging.enabled=true), "
                     + "and returns 202 Accepted with the job id. The generated SQL and result are not returned "
                     + "here — poll GET /api/v1/queries/{id}.")
     public ResponseEntity<ApiResponse<QueryJobAcceptedResponse>> create(
