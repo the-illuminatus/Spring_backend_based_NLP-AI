@@ -224,6 +224,23 @@ See [`backend/README.md`](backend/README.md) for the backend's internal package 
 - Angular Frontend
 - Deployment (Docker)
 
+### Phase 2 — event-driven NL2SQL (in progress)
+
+Phase 2 is an **additive** evolution toward an asynchronous, event-driven
+architecture (async query jobs, RabbitMQ, Kafka, SSE). It is developed on the
+`feature/phase2-event-driven-nl2sql` branch; `main` remains the stable **V1**
+baseline.
+
+The application runs in two modes, selected by `querypilot.messaging.enabled`
+(env `QUERYPILOT_MESSAGING_ENABLED`, default **`false`**):
+
+- **`false` — V1 baseline mode:** the current synchronous NL2SQL flow only.
+  PostgreSQL + Spring Boot, no message broker, no extra infrastructure.
+- **`true` — enhanced mode:** *not implemented yet.* Will add the asynchronous
+  path without changing the synchronous one.
+
+See [`docs/architecture/phase-2.md`](docs/architecture/phase-2.md).
+
 ---
 
 ## Project Status

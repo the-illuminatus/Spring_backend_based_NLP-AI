@@ -19,3 +19,11 @@ gemini:
   model: ${GEMINI_MODEL:gemini-flash-latest}
   endpoint: ${GEMINI_ENDPOINT:https://generativelanguage.googleapis.com/v1beta/models}
   timeout: ${GEMINI_TIMEOUT:15000}
+
+querypilot:
+  messaging:
+    # Phase 2 activation switch. Default false = V1 baseline mode (synchronous
+    # NL2SQL only, no message broker). Phase 2 (async query jobs, RabbitMQ,
+    # Kafka, SSE) is NOT implemented yet — enabling this currently has no
+    # effect. See docs/architecture/phase-2.md.
+    enabled: ${QUERYPILOT_MESSAGING_ENABLED:false}

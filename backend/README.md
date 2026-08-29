@@ -116,8 +116,18 @@ All configuration is environment-driven — no secrets are hardcoded. The active
 | `GEMINI_MODEL`                | common    | Gemini model name                      | `gemini-1.5-flash`                              |
 | `GEMINI_ENDPOINT`             | common    | Gemini API base URL                    | `https://generativelanguage.googleapis.com/v1beta/models` |
 | `GEMINI_TIMEOUT`              | common    | Gemini request timeout, in milliseconds | `15000`                                        |
+| `QUERYPILOT_MESSAGING_ENABLED` | common  | Phase 2 activation switch. `false` = V1 baseline mode (synchronous NL2SQL, no broker). Phase 2 is not implemented yet. See [`docs/architecture/phase-2.md`](../docs/architecture/phase-2.md). | `false` |
 
 In the `prod` profile, the datasource variables have **no defaults** — the application will fail fast at startup if they are not supplied, rather than silently falling back to insecure values.
+
+### V1 baseline vs. Phase 2
+
+`main` is the stable **V1** baseline: synchronous NL2SQL, PostgreSQL, Gemini,
+no message broker. Phase 2 (asynchronous query jobs, RabbitMQ, Kafka, SSE) is
+an additive evolution on the `feature/phase2-event-driven-nl2sql` branch and is
+**not implemented yet**. It is gated behind `querypilot.messaging.enabled`
+(default `false`); enabling it currently has no effect. Full details:
+[`docs/architecture/phase-2.md`](../docs/architecture/phase-2.md).
 
 ## Running the Project
 
