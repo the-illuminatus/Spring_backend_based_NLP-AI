@@ -13,7 +13,15 @@ import java.util.List;
  */
 public interface QueryHistoryService {
 
+    /** Saves an entry owned by the currently authenticated user. */
     void save(String question, String generatedSql, long executionTimeMs, int rowCount, QueryStatus status);
+
+    /**
+     * Saves an entry owned by an explicitly given user. For asynchronous
+     * workers, which have no security context.
+     */
+    void save(String ownerEmail, String question, String generatedSql, long executionTimeMs, int rowCount,
+              QueryStatus status);
 
     List<QueryHistoryResponse> getCurrentUserHistory();
 

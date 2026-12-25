@@ -114,12 +114,15 @@ All configuration is environment-driven — no secrets are hardcoded. The active
 | `JWT_EXPIRATION`              | common    | Access token lifetime, in milliseconds | `900000` (15 minutes)                           |
 | `JWT_ISSUER`                  | common    | JWT `iss` claim                        | `QueryPilot`                                    |
 | `GEMINI_API_KEY`              | common    | Google Gemini API key                  | dev-only placeholder — must be overridden       |
-| `GEMINI_MODEL`                | common    | Gemini model name                      | `gemini-1.5-flash`                              |
+| `GEMINI_MODEL`                | common    | Gemini model name                      | `gemini-flash-latest`                           |
 | `GEMINI_ENDPOINT`             | common    | Gemini API base URL                    | `https://generativelanguage.googleapis.com/v1beta/models` |
 | `GEMINI_TIMEOUT`              | common    | Gemini request timeout, in milliseconds | `15000`                                        |
-| `QUERYPILOT_MESSAGING_ENABLED` | common  | `false` (default) → async query jobs run in-process, no broker, no Kafka. `true` → `POST /api/v1/queries` dispatches via RabbitMQ and lifecycle events flow to Kafka. See [`docs/architecture/phase-2.md`](../docs/architecture/phase-2.md). | `false` |
+| `QUERYPILOT_MESSAGING_ENABLED` | common  | `false` (default) → async query jobs run in-process, no RabbitMQ. `true` → `POST /api/v1/queries` dispatches via RabbitMQ. See [`docs/architecture/phase-2.md`](../docs/architecture/phase-2.md). | `false` |
+| `QUERYPILOT_EVENTS_KAFKA_ENABLED` | common | Publish query lifecycle events to Kafka. Unset → follows `QUERYPILOT_MESSAGING_ENABLED`; `false` → no Kafka bean, no connection (e.g. RabbitMQ-only). See [`docs/architecture/phase-3-m0.md`](../docs/architecture/phase-3-m0.md). | unset |
 | `SPRING_RABBITMQ_HOST` / `_PORT` / `_USERNAME` / `_PASSWORD` | common | RabbitMQ connection — only used when messaging is enabled | `localhost` / `5672` / `guest` / `guest` |
-| `SPRING_KAFKA_BOOTSTRAP_SERVERS` | common | Kafka connection — only used when messaging is enabled | `localhost:9092` |
+| `SPRING_RABBITMQ_LISTENER_SIMPLE_PREFETCH` / `_CONCURRENCY` / `_MAX_CONCURRENCY` | common | Query-job consumer limits | `1` / `1` / `2` |
+| `SPRING_KAFKA_BOOTSTRAP_SERVERS` | common | Kafka connection — only used when Kafka events are enabled | `localhost:9092` |
+| `SPRING_KAFKA_PRODUCER_MAX_BLOCK_MS` | common | Longest a Kafka event send may block its caller when Kafka is unavailable | `5000` |
 | `SPRING_KAFKA_CONSUMER_GROUP_ID` | common | Lifecycle-events consumer group | `querypilot-lifecycle` |
 
 In the `prod` profile, the datasource variables have **no defaults** — the application will fail fast at startup if they are not supplied, rather than silently falling back to insecure values.
@@ -145,8 +148,16 @@ no message broker. Phase 2 is an **additive** evolution on the
   projection. **RabbitMQ dispatches work; Kafka streams events.** Kafka is
   observational — it never runs SQL or changes job state. Start local
   infrastructure with [`docker/docker-compose.yml`](../docker/docker-compose.yml)
-  (Kafka runs in KRaft mode, no ZooKeeper).
+  (Kafka runs in KRaft mode, no ZooKeeper, behind the `kafka` Compose profile).
 - **Step 5** (not implemented) — SSE.
+
+**Phase 3 / M0** (branch `feature/phase3-m0-stabilisation`) stabilises this path:
+the job owner is passed explicitly to workers (RabbitMQ jobs no longer fail
+for lack of a security context), a job is claimed atomically and a duplicate
+delivery of a finished job is acked and ignored, Kafka has its own switch
+(`QUERYPILOT_EVENTS_KAFKA_ENABLED`), and the RabbitMQ consumer takes one job at
+a time. Details and verification status:
+[`docs/architecture/phase-3-m0.md`](../docs/architecture/phase-3-m0.md).
 
 Full details: [`docs/architecture/phase-2.md`](../docs/architecture/phase-2.md).
 

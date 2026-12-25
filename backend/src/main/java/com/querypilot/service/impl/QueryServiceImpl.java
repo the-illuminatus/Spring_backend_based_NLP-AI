@@ -43,6 +43,27 @@ public class QueryServiceImpl implements QueryService {
 
     @Override
     public QueryExecutionResponse executeQuery(QueryRequest request) {
+        GeneratedQuery generated = generateValidateAndExecute(request);
+
+        // History owner resolved from the security context (request thread).
+        queryHistoryService.save(request.getQuestion(), generated.sql(), generated.response().getExecutionTimeMs(),
+                generated.response().getRowCount(), QueryStatus.SUCCESS);
+
+        return generated.response();
+    }
+
+    @Override
+    public QueryExecutionResponse executeQuery(QueryRequest request, String ownerEmail) {
+        GeneratedQuery generated = generateValidateAndExecute(request);
+
+        // History owner given explicitly (asynchronous worker, no security context).
+        queryHistoryService.save(ownerEmail, request.getQuestion(), generated.sql(),
+                generated.response().getExecutionTimeMs(), generated.response().getRowCount(), QueryStatus.SUCCESS);
+
+        return generated.response();
+    }
+
+    private GeneratedQuery generateValidateAndExecute(QueryRequest request) {
         PromptResponse prompt = promptService.buildPrompt(
                 PromptRequest.builder().question(request.getQuestion()).build());
 
@@ -53,9 +74,9 @@ public class QueryServiceImpl implements QueryService {
 
         QueryExecutionResponse response = queryExecutionService.execute(llmResponse.getContent());
 
-        queryHistoryService.save(request.getQuestion(), llmResponse.getContent(), response.getExecutionTimeMs(),
-                response.getRowCount(), QueryStatus.SUCCESS);
+        return new GeneratedQuery(llmResponse.getContent(), response);
+    }
 
-        return response;
+    private record GeneratedQuery(String sql, QueryExecutionResponse response) {
     }
 }

@@ -4,7 +4,7 @@
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.2.4-brightgreen)
 ![Angular](https://img.shields.io/badge/Angular-19-red)
 ![Messaging](https://img.shields.io/badge/RabbitMQ%20%2B%20Kafka-optional-blue)
-![Tests](https://img.shields.io/badge/tests-47%20passing-success)
+![Tests](https://img.shields.io/badge/tests-78%20passing-success)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
 QueryPilot turns natural-language questions into SQL: a Spring Boot backend grounds a prompt in live PostgreSQL metadata, Google Gemini generates a candidate `SELECT`, that SQL is validated, and only then is it executed read-only against PostgreSQL. An Angular 19 client sits on the JWT-secured REST API.
@@ -21,9 +21,9 @@ QueryPilot turns natural-language questions into SQL: a Spring Boot backend grou
 |---|---|
 | **Application** | Java 21 · Spring Boot 3.2.4 layered REST API · Angular 19 + Material client · centralized `@RestControllerAdvice` error handling · uniform `ApiResponse<T>` envelope · OpenAPI / Swagger UI |
 | **NL2SQL** | Live PostgreSQL metadata discovery · metadata-grounded Prompt Engine · Google Gemini generation via a provider-neutral `LLMClient` · keyword/shape SQL validation (single read-only `SELECT`) · read-only execution via a provider-neutral `DatabaseClient` · per-user query history · saved queries · CSV / Excel export |
-| **Phase 2 messaging** | `QueryJob` entity + state machine · async API (`POST /api/v1/queries`, `GET /api/v1/queries/{id}`) · in-process executor fallback · RabbitMQ work queue (`query.process`) with **manual acknowledgement**, single redelivery, and a dead-letter queue · Kafka lifecycle events (`query.events`, JSON, keyed by `jobId`) · one Kafka consumer (lifecycle projection) · `querypilot.messaging.enabled` feature flag · local Docker Compose stack (KRaft Kafka, no ZooKeeper) |
+| **Phase 2 messaging** | `QueryJob` entity + state machine · async API (`POST /api/v1/queries`, `GET /api/v1/queries/{id}`) · in-process executor fallback · RabbitMQ work queue (`query.process`) with **manual acknowledgement**, single redelivery, and a dead-letter queue · Kafka lifecycle events (`query.events`, JSON, keyed by `jobId`) · one Kafka consumer (lifecycle projection) · `querypilot.messaging.enabled` (RabbitMQ) and `querypilot.events.kafka.enabled` (Kafka, defaults to the former) feature flags · local Docker Compose stack (KRaft Kafka behind the `kafka` profile, no ZooKeeper) |
 | **Security** | Stateless JWT filter chain · every endpoint except `/auth/**` and Swagger requires a bearer token · BCrypt password hashing · `QueryJob` reads are owner-scoped · LLM output always passes `SQLValidator` before execution · broker payloads carry metadata only (no SQL, no credentials, no result rows) |
-| **Testing** | 47 automated tests (JUnit 5, Mockito, H2, `ApplicationContextRunner`) · V1 regression test · state-machine, ownership, ack/retry/DLQ, event-publishing, and broker-disabled coverage · a real local PostgreSQL + RabbitMQ + Kafka smoke test |
+| **Testing** | 78 automated tests (JUnit 5, Mockito, H2, `ApplicationContextRunner`) · V1 regression test · state-machine, ownership, worker-owner propagation, atomic job claim / duplicate delivery, ack/retry/DLQ, event-publishing, switch-wiring and broker-disabled coverage · backend CI workflow · a real local PostgreSQL + RabbitMQ + Kafka smoke test (Phase 2) |
 
 ---
 
@@ -45,7 +45,7 @@ flowchart TB
       PIPE["PromptService then GeminiClient then SQLValidator then QueryExecutionService"]
     end
 
-    subgraph MSG["Phase 2 messaging — active only when querypilot.messaging.enabled=true"]
+    subgraph MSG["Phase 2 messaging — RabbitMQ when querypilot.messaging.enabled=true; Kafka when querypilot.events.kafka.enabled (defaults to the same)"]
       JOB["QueryJob (PostgreSQL)"]
       RMQ["RabbitMQ — queue query.process"]
       PROC["QueryJobProcessor"]
@@ -98,7 +98,8 @@ flowchart TD
 - **RabbitMQ = work / command dispatch** — a worker performs the job and drives `QueryJob` state.
 - **Kafka = lifecycle / event stream** — consumers observe; Kafka never runs SQL or changes job state.
 - **`QueryService` remains the NL2SQL core** — it is reused, never duplicated.
-- **V1 remains independently runnable** — with `querypilot.messaging.enabled=false` (default) no broker is contacted.
+- **V1 remains independently runnable** — with `querypilot.messaging.enabled=false` (default) and the Kafka switch unset, no broker is contacted.
+- **Kafka is switched separately (Phase 3 / M0)** — `querypilot.events.kafka.enabled` turns lifecycle events on or off independently of RabbitMQ; when unset it follows `querypilot.messaging.enabled`. See [`docs/architecture/phase-3-m0.md`](docs/architecture/phase-3-m0.md).
 
 *(Diagram 3 — V2 asynchronous / event-driven flow.)*
 
@@ -231,7 +232,7 @@ sequenceDiagram
 `com.querypilot.query.job.QueryJob` — a JPA entity persisted in PostgreSQL.
 
 - **`jobId`** is a `UUID` — the public identifier used in the API. The numeric primary key is internal.
-- **Ownership** — `userEmail` is taken from the JWT `SecurityContext` at submit time; `GET` returns `404` for a job the caller does not own (identical to an unknown id — no existence leak).
+- **Ownership** — `userEmail` is taken from the JWT `SecurityContext` at submit time; `GET` returns `404` for a job the caller does not own (identical to an unknown id — no existence leak). Workers never rely on a `SecurityContext`: `QueryJobProcessor` passes the persisted owner explicitly to `QueryService`, so query history is recorded for the job owner on any thread (Phase 3 / M0 fix).
 - **Timestamps** — `createdAt`, `startedAt`, `completedAt`.
 - **Completed jobs** store the full result as JSON (`result_json`); it is returned only by the authenticated, owner-scoped `GET`.
 - **Failed jobs** store a safe, curated user-facing message (never a raw provider or database error, never a stack trace).
@@ -284,6 +285,8 @@ flowchart LR
 | Dead-letter queue | `query.process.dlq` (durable). Configured via queue args (`x-dead-letter-routing-key`). Passive — inspected via the management UI. |
 | Message | `QueryCommand` record — `{ jobId, question }`, JSON (`Jackson2JsonMessageConverter`). `correlationId` = `jobId`. |
 | Acknowledgement | Manual (`ackMode = "MANUAL"`). `basicAck` is called **only after** `QueryJobProcessor.process` returns and the terminal `QueryJob` state is persisted. A business/LLM failure is caught inside `process` → job `FAILED` → **acked** (retrying would not help). |
+| Job claim | Atomic: one conditional `UPDATE … SET status = RUNNING WHERE job_id = ? AND status = PENDING`, so of concurrent deliveries only one runs the pipeline. A duplicate delivery of a job that is already `COMPLETED` / `FAILED` is **acked and ignored** (no events, no re-run). |
+| Consumer limits | `prefetch = 1`, `concurrency = 1`, `max-concurrency = 2` (`spring.rabbitmq.listener.simple.*`) — one unacknowledged job per consumer. |
 | Retry / DLQ | On an exception that escapes `process` (an infrastructure failure): first delivery → `basicNack(requeue = true)` (one redelivery); a redelivered message → mark job `FAILED` + `basicNack(requeue = false)` → dead-lettered. Single redelivery driven by the AMQP `redelivered` flag — no Spring Retry, no backoff. |
 
 ---
@@ -316,7 +319,8 @@ flowchart LR
 | Message | `QueryEvent` record — `{ eventType, jobId, timestamp, rowCount?, errorMessage? }`, JSON, `@JsonInclude(NON_NULL)`. |
 | Key | `jobId` — all events for one query stay ordered within the partition. |
 | Consumer | One `@KafkaListener` (`QueryLifecycleListener`), group `querypilot-lifecycle`, `auto-offset-reset = earliest`. Logs each event and keeps the latest event per job in a bounded in-memory map. Never runs SQL, calls Gemini, or mutates `QueryJob`. |
-| Send failures | Logged and swallowed — they never affect the `QueryJob` outcome or the API response (**best-effort delivery**). |
+| Send failures | Logged and swallowed — they never affect the `QueryJob` outcome or the API response (**best-effort delivery**). With Kafka unavailable, each send waits at most `max.block.ms = 5000` ms before failing. |
+| Switch | `querypilot.events.kafka.enabled` (`QUERYPILOT_EVENTS_KAFKA_ENABLED`); unset → follows `querypilot.messaging.enabled`. When off, `NoOpQueryEventEmitter` is active and no Kafka bean exists. |
 
 **Not used:** ZooKeeper, Avro, Schema Registry, Kafka Streams, Kafka Connect.
 
@@ -379,19 +383,28 @@ Schema is created by Hibernate (`ddl-auto: update` in dev, `create-drop` on H2 f
 |---|---|---|---|
 | `postgres` | `postgres:16-alpine` | `5432` | DB `querypilot`, user/password `postgres` / `postgres`, named volume, healthcheck |
 | `rabbitmq` | `rabbitmq:3.13-management-alpine` | `5672`, `15672` | Management UI on `15672`. Queues are created by the app (`RabbitAdmin`), not pre-declared. |
-| `kafka` | `apache/kafka:3.8.0` | `9092` | **KRaft mode — single node, no ZooKeeper.** `replication.factor = 1`. |
-| `kafka-ui` | `provectuslabs/kafka-ui:v0.7.2` | `8085` → `8080` | Optional — for watching `query.events` during a demo. Not required by the app. |
+| `kafka` | `apache/kafka:3.8.0` | `9092` | **Profile `kafka`.** KRaft mode — single node, no ZooKeeper. `replication.factor = 1`. |
+| `kafka-ui` | `provectuslabs/kafka-ui:v0.7.2` | `8085` → `8080` | **Profile `kafka`.** Optional — for watching `query.events` during a demo. Not required by the app. |
 
-### Baseline mode — `querypilot.messaging.enabled=false` (default)
+`docker compose up -d` starts PostgreSQL + RabbitMQ; add `--profile kafka` to also start Kafka and Kafka UI (and use `--profile kafka down` to stop them).
+
+### Baseline mode — `querypilot.messaging.enabled=false` (default), Kafka switch unset
 
 - PostgreSQL required. **RabbitMQ and Kafka are not required.**
-- `RabbitAutoConfiguration` and `KafkaAutoConfiguration` are excluded and only imported by the `@ConditionalOnProperty(enabled=true)` configs → no connection factory, no `KafkaTemplate`, **no broker connection attempt**.
+- `RabbitAutoConfiguration` and `KafkaAutoConfiguration` are excluded and only imported by the RabbitMQ / Kafka configs when their switch is on → no connection factory, no `KafkaTemplate`, **no broker connection attempt**.
 - The async API still works via `InProcessQueryJobDispatcher` (a bounded `ThreadPoolTaskExecutor`); lifecycle events are dropped (`NoOpQueryEventEmitter`).
 
 ### Enhanced mode — `querypilot.messaging.enabled=true`
 
-- PostgreSQL + RabbitMQ + Kafka required (Kafka UI optional).
+- PostgreSQL + RabbitMQ + Kafka required (Kafka UI optional) — start Compose with `--profile kafka`.
 - `RabbitQueryJobDispatcher` + `QueryJobRabbitConsumer` + `KafkaQueryEventEmitter` + `QueryLifecycleListener` become active; the in-process dispatcher and no-op emitter are not created.
+
+### RabbitMQ only — `querypilot.messaging.enabled=true`, `querypilot.events.kafka.enabled=false`
+
+- PostgreSQL + RabbitMQ required; Compose without a profile.
+- RabbitMQ dispatch and consumer are active; lifecycle events are not published (`NoOpQueryEventEmitter`), no Kafka bean exists.
+
+If the Kafka switch is on but Kafka is not running, the application still starts and works, but startup takes about 49 s (topic creation times out — pre-existing behaviour) and each lifecycle event can delay its caller by up to 5 s. Set `QUERYPILOT_EVENTS_KAFKA_ENABLED=false` instead.
 
 ---
 
@@ -400,8 +413,9 @@ Schema is created by Hibernate (`ddl-auto: update` in dev, `create-drop` on H2 f
 Environment variables (defaults shown; use your own secrets):
 
 ```bash
-# Phase 2 switch
-QUERYPILOT_MESSAGING_ENABLED=false
+# Phase 2 switches
+QUERYPILOT_MESSAGING_ENABLED=false          # RabbitMQ job transport
+# QUERYPILOT_EVENTS_KAFKA_ENABLED=          # Kafka lifecycle events; unset = follow QUERYPILOT_MESSAGING_ENABLED
 
 # RabbitMQ (only used when messaging enabled)
 SPRING_RABBITMQ_HOST=localhost
@@ -409,9 +423,15 @@ SPRING_RABBITMQ_PORT=5672
 SPRING_RABBITMQ_USERNAME=guest
 SPRING_RABBITMQ_PASSWORD=guest
 
-# Kafka (only used when messaging enabled)
+# RabbitMQ listener limits
+SPRING_RABBITMQ_LISTENER_SIMPLE_PREFETCH=1
+SPRING_RABBITMQ_LISTENER_SIMPLE_CONCURRENCY=1
+SPRING_RABBITMQ_LISTENER_SIMPLE_MAX_CONCURRENCY=2
+
+# Kafka (only used when Kafka events are enabled)
 SPRING_KAFKA_BOOTSTRAP_SERVERS=localhost:9092
 SPRING_KAFKA_CONSUMER_GROUP_ID=querypilot-lifecycle
+SPRING_KAFKA_PRODUCER_MAX_BLOCK_MS=5000
 
 # Database (dev profile: URL/username default to localhost/postgres; password is required)
 SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/querypilot
@@ -456,7 +476,7 @@ The API starts on `http://localhost:8080`. Swagger UI: `http://localhost:8080/sw
 
 ```bash
 # from the repository root
-docker compose -f docker/docker-compose.yml up -d      # postgres + rabbitmq + kafka + kafka-ui
+docker compose -f docker/docker-compose.yml --profile kafka up -d   # postgres + rabbitmq + kafka + kafka-ui
 
 cd backend
 QUERYPILOT_MESSAGING_ENABLED=true \
@@ -468,6 +488,8 @@ mvn spring-boot:run
 
 - RabbitMQ Management UI: `http://localhost:15672` (`guest` / `guest`)
 - Kafka UI: `http://localhost:8085`
+
+RabbitMQ without Kafka: `docker compose -f docker/docker-compose.yml up -d` (no profile) and run the backend with `QUERYPILOT_MESSAGING_ENABLED=true QUERYPILOT_EVENTS_KAFKA_ENABLED=false`.
 
 ### Frontend
 
@@ -488,7 +510,7 @@ cd backend
 mvn -B -ntp clean test
 ```
 
-**Current result: 47 tests · 0 failures · 0 errors · 0 skipped.**
+**Current result: 78 tests · 0 failures · 0 errors · 0 skipped** (Phase 2 baseline: 47). The same command runs in CI — [`.github/workflows/backend-ci.yml`](.github/workflows/backend-ci.yml) on pushes and pull requests that touch `backend/`.
 
 ### Automated tests
 
@@ -501,7 +523,10 @@ Run against **H2**, **Mockito mocks** of `KafkaTemplate` / `RabbitTemplate` / AM
 | Security / ownership | one user cannot read another user's job; safe error messages; no leak of provider/DB detail |
 | V1 regression | `POST /api/v1/query/generate` still returns the V1 contract and still requires auth |
 | RabbitMQ dispatcher | publishes `QueryCommand` to `query.process`; publish failure → job `FAILED` |
-| RabbitMQ consumer | ack after success; nack + requeue on first infra failure; nack (no requeue) + mark `FAILED` on redelivery |
+| RabbitMQ consumer | ack after success; nack + requeue on first infra failure; nack (no requeue) + mark `FAILED` on redelivery; no authentication left on the listener thread |
+| Worker ownership (M0) | a job processed on a thread with no `SecurityContext` completes and records history for its owner; V1 still uses the request's `SecurityContext` |
+| Delivery semantics (M0, H2) | two concurrent workers → pipeline runs once; duplicate of a finished job acked and ignored; job left `RUNNING` by a crash → requeued once, then `FAILED` + dead-lettered, never re-run |
+| Switch wiring (M0) | every combination of the RabbitMQ and Kafka switches wires exactly one dispatcher and one emitter; listener prefetch / concurrency and Kafka `max.block.ms` reach the real client objects |
 | Kafka publisher | each event type serialized to JSON, sent to `query.events`, keyed by `jobId` |
 | Kafka consumer | consumes events, projects latest-per-job, ignores unparseable payloads |
 | Broker-disabled config | full context loads with no `ConnectionFactory` / `KafkaTemplate` / `ProducerFactory`; in-process + no-op beans only |
@@ -515,7 +540,7 @@ A separate manual run against **real local PostgreSQL + RabbitMQ + Kafka** (see 
 
 ## Live Verification
 
-A real local smoke test was run with `QUERYPILOT_MESSAGING_ENABLED=true` against running PostgreSQL, RabbitMQ, and Kafka.
+A real local smoke test was run during Phase 2 with `QUERYPILOT_MESSAGING_ENABLED=true` against running PostgreSQL, RabbitMQ, and Kafka. Phase 3 / M0 manual results (in-process `COMPLETED` with owner-scoped history; Kafka-unavailable timings; RabbitMQ scenarios still outstanding) are recorded in [`docs/architecture/phase-3-m0.md`](docs/architecture/phase-3-m0.md).
 
 **Verified live:**
 
@@ -555,7 +580,7 @@ A real local smoke test was run with `QUERYPILOT_MESSAGING_ENABLED=true` against
 - **Two brokers, two clear jobs.** RabbitMQ for work dispatch (a worker acts, acks, retries, dead-letters); Kafka for lifecycle events (consumers observe, replayable, keyed for ordering).
 - **One processing core.** Both the in-process executor and the RabbitMQ consumer call the same `QueryJobProcessor`, which calls the same `QueryService`. The NL2SQL logic exists once.
 - **`SQLValidator` is mandatory** on every path.
-- **Messaging is fully optional.** With one flag off, no broker code loads and no connection is attempted — V1 runs on PostgreSQL alone.
+- **Messaging is fully optional.** With the messaging flag off and the Kafka flag unset, no broker code loads and no connection is attempted — V1 runs on PostgreSQL alone.
 - **Local-first.** KRaft Kafka (no ZooKeeper), single-node everything, Docker Compose. Scope deliberately excludes distributed-systems machinery (outbox, exactly-once, Schema Registry, Streams, microservices) that a single-service portfolio project does not need.
 
 ---
@@ -564,11 +589,14 @@ A real local smoke test was run with `QUERYPILOT_MESSAGING_ENABLED=true` against
 
 - Single Spring Boot service; single-node local Kafka; one Kafka partition.
 - Kafka publication is **best-effort** — a failed send logs and drops the event (no transactional outbox).
-- RabbitMQ retry is a **single redelivery**; the DLQ is **passive** (no automatic reprocessing or alerting).
+- RabbitMQ retry is a **single redelivery**; the DLQ is **passive** (no automatic reprocessing or alerting). A job left `RUNNING` by a crashed worker is marked `FAILED` on redelivery, not resumed.
+- No RabbitMQ publisher confirms — a publish lost after the job is saved leaves the job `PENDING`.
+- In-process jobs are not recovered after a restart (a recovery sweeper is planned for Phase 3 / M6).
+- With the Kafka switch on and Kafka down, startup takes about 49 s (pre-existing topic-creation timeout).
 - `QueryJob` results are stored locally as JSON with no size cap or retention policy.
 - No SSE / live-streaming endpoint — clients poll.
 - The lifecycle projection is in-memory (bounded, LRU) and is lost on restart; it has no read endpoint.
-- The live `COMPLETED` (successful Gemini) path was not verified in the current smoke-test environment (see *Live Verification*).
+- The live `COMPLETED` path over **RabbitMQ** has not been verified against a real broker; the in-process `COMPLETED` path was verified live in Phase 3 / M0 (see [`docs/architecture/phase-3-m0.md`](docs/architecture/phase-3-m0.md)).
 
 These are scoping choices for a local, single-service demo, not defects.
 
@@ -602,14 +630,18 @@ Spring_backend_based_NLP-AI/
 │       │   │                        Kafka config + emitter + QueryLifecycleListener
 │       │   ├── client/              LLMClient/GeminiClient, DatabaseClient/PostgresDatabaseClient, MetadataClient
 │       │   ├── validator/           SQLValidator / DefaultSQLValidator
-│       │   ├── config/              JWT, Gemini, OpenAPI, MessagingProperties
+│       │   ├── config/              JWT, Gemini, OpenAPI, MessagingProperties, KafkaEventsCondition
 │       │   ├── dto/ · entity/ · repository/ · security/ · exception/ · export/ · prompt/
-│       └── test/java/com/querypilot/  47 tests (JUnit 5, Mockito, H2, ApplicationContextRunner)
+│       └── test/java/com/querypilot/  78 tests (JUnit 5, Mockito, H2, ApplicationContextRunner)
 ├── frontend/                        Angular 19 + Angular Material client
 ├── docker/
-│   └── docker-compose.yml           postgres · rabbitmq · kafka (KRaft) · kafka-ui
+│   └── docker-compose.yml           postgres · rabbitmq · kafka (KRaft) + kafka-ui behind the kafka profile
 ├── docs/
-│   └── architecture/phase-2.md      detailed Phase 2 design notes
+│   └── architecture/
+│       ├── phase-2.md               detailed Phase 2 design notes
+│       └── phase-3-m0.md            Phase 3 M0 stabilisation — changes, evidence, open checks
+├── .github/workflows/
+│   └── backend-ci.yml               backend build + tests
 └── README.md
 ```
 
@@ -621,12 +653,15 @@ Spring_backend_based_NLP-AI/
 
 **Phase 2** — implemented asynchronous / event-driven enhancement: `QueryJob` + state machine, async API with an in-process fallback, RabbitMQ work dispatch with manual ack / redelivery / DLQ, Kafka lifecycle events with one consumer, a local Docker Compose stack, and a messaging feature flag.
 
-**Verification** — 47 automated tests passing; a real local PostgreSQL + RabbitMQ + Kafka smoke test completed (RabbitMQ publish → consume → ack verified; Kafka lifecycle events verified; V1 verified independently; async API verified; `PENDING → RUNNING → FAILED` observed live). A live successful Gemini generation was **not** verified in this environment (no Gemini key) — the `COMPLETED` path is covered by automated tests.
+**Phase 3 / M0 (branch `feature/phase3-m0-stabilisation`)** — stabilisation of the Phase 2 path: explicit job-owner propagation (fixes `FAILED` RabbitMQ jobs), atomic job claim and duplicate-delivery handling, a separate Kafka switch, bounded Kafka blocking, RabbitMQ prefetch/concurrency limits, Kafka behind a Compose profile, and backend CI. 78 automated tests pass; in-process `COMPLETED` verified live; RabbitMQ / Kafka scenarios and Compose validation are outstanding (Docker not available) — see [`docs/architecture/phase-3-m0.md`](docs/architecture/phase-3-m0.md).
+
+**Phase 2 verification** — 47 automated tests passing; a real local PostgreSQL + RabbitMQ + Kafka smoke test completed (RabbitMQ publish → consume → ack verified; Kafka lifecycle events verified; V1 verified independently; async API verified; `PENDING → RUNNING → FAILED` observed live). A live successful Gemini generation was **not** verified in this environment (no Gemini key) — the `COMPLETED` path is covered by automated tests.
 
 **Branches**
 
 - `main` — stable V1 baseline.
 - `feature/phase2-event-driven-nl2sql` — Phase 2 implementation. **Not merged into `main`.**
+- `feature/phase3-m0-stabilisation` — Phase 3 M0 stabilisation, branched from the Phase 2 branch. **Not merged.**
 
 ---
 

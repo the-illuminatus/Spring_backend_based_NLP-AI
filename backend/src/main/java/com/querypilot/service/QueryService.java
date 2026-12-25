@@ -12,5 +12,17 @@ import com.querypilot.dto.response.QueryExecutionResponse;
  */
 public interface QueryService {
 
+    /**
+     * Runs the pipeline for the currently authenticated user (request thread).
+     * Query history is attributed to the user in the security context.
+     */
     QueryExecutionResponse executeQuery(QueryRequest request);
+
+    /**
+     * Runs the pipeline on behalf of an explicitly given owner. Used by
+     * asynchronous workers, which have no security context: history is
+     * attributed to {@code ownerEmail} (the persisted job owner), never to
+     * whatever happens to be in the worker thread's security context.
+     */
+    QueryExecutionResponse executeQuery(QueryRequest request, String ownerEmail);
 }

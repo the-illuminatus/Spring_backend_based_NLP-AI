@@ -1,18 +1,38 @@
-# Local infrastructure for QueryPilot Phase 2.
+# Local infrastructure for QueryPilot (Phase 2, with the Phase 3 / M0 split of
+# the RabbitMQ and Kafka switches).
 #
-# Baseline / V1 mode needs only PostgreSQL. RabbitMQ (work dispatch) and Kafka
-# (lifecycle events) are required only when running with
-# querypilot.messaging.enabled=true.
+# Baseline / V1 mode needs only PostgreSQL. RabbitMQ (job dispatch) is needed
+# when querypilot.messaging.enabled=true. Kafka (lifecycle events) is needed
+# when querypilot.events.kafka.enabled=true — which, when unset, follows
+# querypilot.messaging.enabled. Kafka and Kafka UI sit behind the "kafka"
+# Compose profile and start only when that profile is selected.
 #
+# PostgreSQL + RabbitMQ only:
 #   docker compose -f docker/docker-compose.yml up -d
 #
-# Then run the backend with:
+# PostgreSQL + RabbitMQ + Kafka + Kafka UI:
+#   docker compose -f docker/docker-compose.yml --profile kafka up -d
+#
+# Then run the backend with one of:
+#   # RabbitMQ jobs + Kafka events (requires --profile kafka)
 #   SPRING_DATASOURCE_PASSWORD=postgres \
 #   QUERYPILOT_MESSAGING_ENABLED=true \
 #   JWT_SECRET=... GEMINI_API_KEY=... mvn -f backend spring-boot:run
 #
+#   # RabbitMQ jobs, no Kafka (no profile needed)
+#   SPRING_DATASOURCE_PASSWORD=postgres \
+#   QUERYPILOT_MESSAGING_ENABLED=true QUERYPILOT_EVENTS_KAFKA_ENABLED=false \
+#   JWT_SECRET=... GEMINI_API_KEY=... mvn -f backend spring-boot:run
+#
+# Note: with Kafka events enabled but Kafka not running, each event send blocks
+# for up to 5 s (max.block.ms) before it fails and is logged — set
+# QUERYPILOT_EVENTS_KAFKA_ENABLED=false when running without the profile.
+#
+# To stop everything, include the profile so Kafka containers stop too:
+#   docker compose -f docker/docker-compose.yml --profile kafka down
+#
 #   RabbitMQ management UI : http://localhost:15672  (guest / guest)
-#   Kafka UI              : http://localhost:8085
+#   Kafka UI              : http://localhost:8085   (--profile kafka)
 
 services:
   postgres:
@@ -48,6 +68,7 @@ services:
   kafka:
     image: apache/kafka:3.8.0
     container_name: querypilot-kafka
+    profiles: ["kafka"]
     ports:
       - "9092:9092"
     environment:
@@ -74,6 +95,7 @@ services:
   kafka-ui:
     image: provectuslabs/kafka-ui:v0.7.2
     container_name: querypilot-kafka-ui
+    profiles: ["kafka"]
     depends_on:
       - kafka
     ports:
