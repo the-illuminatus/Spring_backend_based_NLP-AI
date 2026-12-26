@@ -23,7 +23,7 @@ QueryPilot turns natural-language questions into SQL: a Spring Boot backend grou
 | **NL2SQL** | Live PostgreSQL metadata discovery · metadata-grounded Prompt Engine · Google Gemini generation via a provider-neutral `LLMClient` · keyword/shape SQL validation (single read-only `SELECT`) · read-only execution via a provider-neutral `DatabaseClient` · per-user query history · saved queries · CSV / Excel export |
 | **Phase 2 messaging** | `QueryJob` entity + state machine · async API (`POST /api/v1/queries`, `GET /api/v1/queries/{id}`) · in-process executor fallback · RabbitMQ work queue (`query.process`) with **manual acknowledgement**, single redelivery, and a dead-letter queue · Kafka lifecycle events (`query.events`, JSON, keyed by `jobId`) · one Kafka consumer (lifecycle projection) · `querypilot.messaging.enabled` (RabbitMQ) and `querypilot.events.kafka.enabled` (Kafka, defaults to the former) feature flags · local Docker Compose stack (KRaft Kafka behind the `kafka` profile, no ZooKeeper) |
 | **Security** | Stateless JWT filter chain · every endpoint except `/auth/**` and Swagger requires a bearer token · BCrypt password hashing · `QueryJob` reads are owner-scoped · LLM output always passes `SQLValidator` before execution · broker payloads carry metadata only (no SQL, no credentials, no result rows) |
-| **Testing** | 78 automated tests (JUnit 5, Mockito, H2, `ApplicationContextRunner`) · V1 regression test · state-machine, ownership, worker-owner propagation, atomic job claim / duplicate delivery, ack/retry/DLQ, event-publishing, switch-wiring and broker-disabled coverage · backend CI workflow · a real local PostgreSQL + RabbitMQ + Kafka smoke test (Phase 2) |
+| **Testing** | 109 automated tests (JUnit 5, Mockito, H2, `ApplicationContextRunner`) · V1 regression test · state-machine, ownership, worker-owner propagation, atomic job claim / duplicate delivery, ack/retry/DLQ, event-publishing, switch-wiring and broker-disabled coverage · backend CI workflow · a real local PostgreSQL + RabbitMQ + Kafka smoke test (Phase 2) |
 
 ---
 
@@ -282,12 +282,13 @@ flowchart LR
 | Concern | Implementation |
 |---|---|
 | Queue | `query.process` (durable). No custom exchange — publish via the default exchange with routing key = queue name. |
+| Recheck queue (JOB-1) | `query.process.recheck` (durable). Holds deliveries of a job that another worker is processing; after a TTL they return to `query.process`. No consumer. |
 | Dead-letter queue | `query.process.dlq` (durable). Configured via queue args (`x-dead-letter-routing-key`). Passive — inspected via the management UI. |
 | Message | `QueryCommand` record — `{ jobId, question }`, JSON (`Jackson2JsonMessageConverter`). `correlationId` = `jobId`. |
 | Acknowledgement | Manual (`ackMode = "MANUAL"`). `basicAck` is called **only after** `QueryJobProcessor.process` returns and the terminal `QueryJob` state is persisted. A business/LLM failure is caught inside `process` → job `FAILED` → **acked** (retrying would not help). |
-| Job claim | Atomic: one conditional `UPDATE … SET status = RUNNING WHERE job_id = ? AND status = PENDING`, so of concurrent deliveries only one runs the pipeline. A duplicate delivery of a job that is already `COMPLETED` / `FAILED` is **acked and ignored** (no events, no re-run). |
+| Job claim | Atomic: one conditional `UPDATE … SET status = RUNNING WHERE job_id = ? AND status = PENDING`, so of concurrent deliveries only one runs the pipeline. A duplicate delivery of a job that is already `COMPLETED` / `FAILED` is **acked and ignored** (no events, no re-run). A duplicate of a job that is still `RUNNING` never changes the job: it is parked and rechecked; only after about 10 minutes (configurable) is the job presumed abandoned → `FAILED` + dead-lettered. |
 | Consumer limits | `prefetch = 1`, `concurrency = 1`, `max-concurrency = 2` (`spring.rabbitmq.listener.simple.*`) — one unacknowledged job per consumer. |
-| Retry / DLQ | On an exception that escapes `process` (an infrastructure failure): first delivery → `basicNack(requeue = true)` (one redelivery); a redelivered message → mark job `FAILED` + `basicNack(requeue = false)` → dead-lettered. Single redelivery driven by the AMQP `redelivered` flag — no Spring Retry, no backoff. |
+| Retry / DLQ | On an exception that escapes `process` (an infrastructure failure) before the job is claimed: first delivery → `basicNack(requeue = true)` (one redelivery); a redelivered message → mark job `FAILED` + `basicNack(requeue = false)` → dead-lettered. After the claim: the worker marks the job `FAILED` and dead-letters at once. Single redelivery driven by the AMQP `redelivered` flag — no Spring Retry, no backoff. |
 
 ---
 
@@ -510,7 +511,7 @@ cd backend
 mvn -B -ntp clean test
 ```
 
-**Current result: 78 tests · 0 failures · 0 errors · 0 skipped** (Phase 2 baseline: 47). The same command runs in CI — [`.github/workflows/backend-ci.yml`](.github/workflows/backend-ci.yml) on pushes and pull requests that touch `backend/`.
+**Current result: 109 tests · 0 failures · 0 errors · 0 skipped** (Phase 2 baseline: 47). The same command runs in CI — [`.github/workflows/backend-ci.yml`](.github/workflows/backend-ci.yml) on pushes and pull requests that touch `backend/`.
 
 ### Automated tests
 
@@ -525,7 +526,7 @@ Run against **H2**, **Mockito mocks** of `KafkaTemplate` / `RabbitTemplate` / AM
 | RabbitMQ dispatcher | publishes `QueryCommand` to `query.process`; publish failure → job `FAILED` |
 | RabbitMQ consumer | ack after success; nack + requeue on first infra failure; nack (no requeue) + mark `FAILED` on redelivery; no authentication left on the listener thread |
 | Worker ownership (M0) | a job processed on a thread with no `SecurityContext` completes and records history for its owner; V1 still uses the request's `SecurityContext` |
-| Delivery semantics (M0, H2) | two concurrent workers → pipeline runs once; duplicate of a finished job acked and ignored; job left `RUNNING` by a crash → requeued once, then `FAILED` + dead-lettered, never re-run |
+| Delivery semantics (M0, H2) | two concurrent workers → pipeline runs once; duplicate of a finished job acked and ignored; duplicate while the job is `RUNNING` → job unaffected (JOB-1); job left `RUNNING` by a crash → rechecked, then `FAILED` + dead-lettered, never re-run |
 | Switch wiring (M0) | every combination of the RabbitMQ and Kafka switches wires exactly one dispatcher and one emitter; listener prefetch / concurrency and Kafka `max.block.ms` reach the real client objects |
 | Kafka publisher | each event type serialized to JSON, sent to `query.events`, keyed by `jobId` |
 | Kafka consumer | consumes events, projects latest-per-job, ignores unparseable payloads |
@@ -589,7 +590,7 @@ A real local smoke test was run during Phase 2 with `QUERYPILOT_MESSAGING_ENABLE
 
 - Single Spring Boot service; single-node local Kafka; one Kafka partition.
 - Kafka publication is **best-effort** — a failed send logs and drops the event (no transactional outbox).
-- RabbitMQ retry is a **single redelivery**; the DLQ is **passive** (no automatic reprocessing or alerting). A job left `RUNNING` by a crashed worker is marked `FAILED` on redelivery, not resumed.
+- RabbitMQ retry is a **single redelivery**; the DLQ is **passive** (no automatic reprocessing or alerting). A job left `RUNNING` by a crashed worker is marked `FAILED` after the recheck period (about 10 minutes), not resumed.
 - No RabbitMQ publisher confirms — a publish lost after the job is saved leaves the job `PENDING`.
 - In-process jobs are not recovered after a restart (a recovery sweeper is planned for Phase 3 / M6).
 - With the Kafka switch on and Kafka down, startup takes about 49 s (pre-existing topic-creation timeout).
@@ -632,7 +633,7 @@ Spring_backend_based_NLP-AI/
 │       │   ├── validator/           SQLValidator / DefaultSQLValidator
 │       │   ├── config/              JWT, Gemini, OpenAPI, MessagingProperties, KafkaEventsCondition
 │       │   ├── dto/ · entity/ · repository/ · security/ · exception/ · export/ · prompt/
-│       └── test/java/com/querypilot/  78 tests (JUnit 5, Mockito, H2, ApplicationContextRunner)
+│       └── test/java/com/querypilot/  109 tests (JUnit 5, Mockito, H2, ApplicationContextRunner)
 ├── frontend/                        Angular 19 + Angular Material client
 ├── docker/
 │   └── docker-compose.yml           postgres · rabbitmq · kafka (KRaft) + kafka-ui behind the kafka profile

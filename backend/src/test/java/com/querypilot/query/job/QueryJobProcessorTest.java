@@ -81,6 +81,7 @@ class QueryJobProcessorTest {
         UUID id = UUID.randomUUID();
         QueryJob job = pendingJob(id);
         when(repository.findByJobId(id)).thenReturn(Optional.of(job));
+        when(repository.findByJobIdForUpdate(id)).thenReturn(Optional.of(job));
         claimSucceeds(id, job);
         when(queryService.executeQuery(any(), any())).thenReturn(QueryExecutionResponse.builder()
                 .sql("SELECT 1").executionTimeMs(2).rowCount(3).columns(List.of()).rows(List.of()).build());
@@ -103,6 +104,7 @@ class QueryJobProcessorTest {
         UUID id = UUID.randomUUID();
         QueryJob job = pendingJob(id);
         when(repository.findByJobId(id)).thenReturn(Optional.of(job));
+        when(repository.findByJobIdForUpdate(id)).thenReturn(Optional.of(job));
         claimSucceeds(id, job);
         when(queryService.executeQuery(any(), any()))
                 .thenThrow(new LLMException(ApplicationConstants.LLM_REQUEST_FAILED_MESSAGE));
@@ -123,6 +125,7 @@ class QueryJobProcessorTest {
         UUID id = UUID.randomUUID();
         QueryJob job = pendingJob(id);
         when(repository.findByJobId(id)).thenReturn(Optional.of(job));
+        when(repository.findByJobIdForUpdate(id)).thenReturn(Optional.of(job));
         claimSucceeds(id, job);
         when(queryService.executeQuery(any(), any()))
                 .thenThrow(new RuntimeException("datasource url=jdbc://secret password=hunter2"));
@@ -148,5 +151,41 @@ class QueryJobProcessorTest {
         assertThatThrownBy(() -> processor.process(id, "q")).isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(queryService);
         verifyNoInteractions(eventEmitter);
+    }
+
+    // --- JOB-1: ownership -------------------------------------------------
+
+    @Test
+    void a_job_running_under_another_claim_is_reported_and_left_untouched() {
+        UUID id = UUID.randomUUID();
+        QueryJob job = pendingJob(id);
+        job.markRunning();
+        when(repository.findByJobId(id)).thenReturn(Optional.of(job)); // claimPending → 0
+
+        assertThat(processor.process(id, "q")).isEqualTo(QueryJobProcessor.Outcome.HELD_BY_ANOTHER_WORKER);
+
+        assertThat(job.getStatus()).isEqualTo(QueryJobStatus.RUNNING);
+        verifyNoInteractions(queryService);
+        verifyNoInteractions(eventEmitter);
+    }
+
+    @Test
+    void a_claimed_job_whose_result_cannot_be_persisted_is_failed_by_its_own_worker() {
+        UUID id = UUID.randomUUID();
+        QueryJob job = pendingJob(id);
+        when(repository.findByJobId(id)).thenReturn(Optional.of(job));
+        when(repository.findByJobIdForUpdate(id))
+                .thenThrow(new IllegalStateException("database unavailable")) // COMPLETED transition
+                .thenReturn(Optional.of(job));                                // FAILED transition
+        claimSucceeds(id, job);
+        when(queryService.executeQuery(any(), any())).thenReturn(QueryExecutionResponse.builder()
+                .sql("SELECT 1").rowCount(0).columns(List.of()).rows(List.of()).build());
+
+        assertThatThrownBy(() -> processor.process(id, "q")).isInstanceOf(ClaimedJobFailedException.class);
+
+        assertThat(job.getStatus()).isEqualTo(QueryJobStatus.FAILED);
+        assertThat(job.getErrorMessage()).isEqualTo(ApplicationConstants.QUERY_JOB_PROCESSING_FAILED_MESSAGE);
+        assertThat(emittedEvents()).extracting(QueryEvent::eventType)
+                .containsExactly(QueryEventType.QUERY_STARTED, QueryEventType.QUERY_FAILED);
     }
 }

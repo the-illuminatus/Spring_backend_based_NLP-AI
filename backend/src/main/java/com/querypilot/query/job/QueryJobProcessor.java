@@ -16,7 +16,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -46,11 +45,26 @@ import java.util.function.Consumer;
  *       persisted) propagates out of {@link #process} so the caller can retry
  *       or dead-letter.</li>
  * </ul>
+ *
+ * <p>Ownership (JOB-1): a job is claimed at most once in its lifetime, and only
+ * the caller whose claim succeeded runs the pipeline and finalises the job. A
+ * delivery that finds the job {@code RUNNING} under another worker's claim is
+ * reported as {@link Outcome#HELD_BY_ANOTHER_WORKER} — it is not a failure and
+ * never changes the job. Every terminal transition re-checks the current state
+ * under a row lock, so a terminal state is never overwritten.
  */
 @Component
 public class QueryJobProcessor {
 
     private static final Logger log = LoggerFactory.getLogger(QueryJobProcessor.class);
+
+    /** What {@link #process} did with a delivery. */
+    public enum Outcome {
+        /** The job is in a terminal state (reached now, or by an earlier delivery). */
+        FINISHED,
+        /** Another delivery claimed the job and has not finished it: still working, or crashed. */
+        HELD_BY_ANOTHER_WORKER
+    }
 
     private final QueryJobRepository repository;
     private final QueryService queryService;
@@ -70,12 +84,41 @@ public class QueryJobProcessor {
         this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
-    public void process(UUID jobId, String question) {
-        Optional<String> claimedOwner = claim(jobId);
-        if (claimedOwner.isEmpty()) {
-            return; // duplicate delivery of an already finished job — nothing to do
+    /**
+     * Processes one delivery of a job.
+     *
+     * @throws ClaimedJobFailedException if this worker claimed the job but could
+     *         not finish it; the job has already been marked {@code FAILED}
+     * @throws RuntimeException on any other infrastructure failure
+     */
+    public Outcome process(UUID jobId, String question) {
+        Claim claim = claim(jobId);
+        if (!claim.acquired()) {
+            return claim.outcome();
         }
-        String owner = claimedOwner.get();
+        try {
+            run(jobId, question, claim.owner());
+            return Outcome.FINISHED;
+        } catch (RuntimeException ex) {
+            // Only the claim holder can tell this apart from a job that is still
+            // being processed, so it must be finalised here: a redelivery would
+            // just find the job RUNNING.
+            boolean markedFailed;
+            try {
+                markedFailed = fail(jobId, ApplicationConstants.QUERY_JOB_PROCESSING_FAILED_MESSAGE);
+            } catch (RuntimeException failure) {
+                ex.addSuppressed(failure);
+                throw ex;
+            }
+            if (markedFailed) {
+                throw new ClaimedJobFailedException(jobId, ex);
+            }
+            log.warn("Query job {} was already finished when its worker failed", jobId, ex);
+            return Outcome.FINISHED;
+        }
+    }
+
+    private void run(UUID jobId, String question, String owner) {
         eventEmitter.emit(QueryEvent.started(jobId));
 
         QueryExecutionResponse result;
@@ -94,65 +137,120 @@ public class QueryJobProcessor {
             return;
         }
 
-        transition(jobId, job -> job.markCompleted(serialize(result)));
-        eventEmitter.emit(QueryEvent.completed(jobId, result.getRowCount()));
-        log.debug("Query job {} completed", jobId);
+        String resultJson = serialize(result);
+        if (finish(jobId, job -> job.markCompleted(resultJson))) {
+            eventEmitter.emit(QueryEvent.completed(jobId, result.getRowCount()));
+            log.debug("Query job {} completed", jobId);
+        }
     }
 
-    /** Best-effort {@code FAILED} transition; used when a job cannot be processed at all. */
+    /**
+     * Best-effort {@code FAILED} transition for a job that <b>nobody has
+     * claimed</b> (it could not be dispatched, or could not be claimed). A
+     * {@code RUNNING} job belongs to the worker that claimed it and is left alone.
+     */
     public void failQuietly(UUID jobId, String safeErrorMessage) {
         try {
-            fail(jobId, safeErrorMessage);
+            boolean failed = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
+                QueryJob job = lock(jobId);
+                if (job.getStatus() != QueryJobStatus.PENDING) {
+                    log.warn("Query job {} is {}; not marking it FAILED", jobId, job.getStatus());
+                    return false;
+                }
+                job.markFailed(safeErrorMessage);
+                return true;
+            }));
+            if (failed) {
+                eventEmitter.emit(QueryEvent.failed(jobId, safeErrorMessage));
+            }
         } catch (RuntimeException ex) {
             log.error("Query job {} could not be transitioned to FAILED", jobId, ex);
         }
     }
 
-    private void fail(UUID jobId, String safeErrorMessage) {
-        transition(jobId, job -> job.markFailed(safeErrorMessage));
-        eventEmitter.emit(QueryEvent.failed(jobId, safeErrorMessage));
+    /**
+     * Fails a job whose worker is presumed dead: it was still {@code RUNNING}
+     * after the full recheck period.
+     *
+     * @return {@code true} if the job was marked {@code FAILED}; {@code false}
+     *         if its worker had finished it after all
+     */
+    public boolean failAbandoned(UUID jobId, String safeErrorMessage) {
+        return fail(jobId, safeErrorMessage);
+    }
+
+    private boolean fail(UUID jobId, String safeErrorMessage) {
+        boolean failed = finish(jobId, job -> job.markFailed(safeErrorMessage));
+        if (failed) {
+            eventEmitter.emit(QueryEvent.failed(jobId, safeErrorMessage));
+        }
+        return failed;
     }
 
     /**
      * Claims the job ({@code PENDING → RUNNING}) atomically, in its own short
-     * transaction, and returns the job owner's email.
+     * transaction.
      * <ul>
      *   <li>Claimed by this caller → the owner; the pipeline may run. Only one
      *       caller can ever get here for a given job (at-most-once execution).</li>
-     *   <li>Job already {@code COMPLETED}/{@code FAILED} → empty: a duplicate
-     *       delivery, ignored. The caller returns normally (the RabbitMQ consumer
-     *       acks it); no event is emitted and the pipeline does not run.</li>
-     *   <li>Job {@code RUNNING} (another worker holds it, or a crash left it
-     *       there) or missing → {@link IllegalStateException}, exactly as the
-     *       former in-memory {@code markRunning()} transition did, so the
-     *       existing retry / dead-letter semantics are unchanged.</li>
+     *   <li>Job already {@code COMPLETED}/{@code FAILED} →
+     *       {@link Outcome#FINISHED}: a duplicate delivery, ignored.</li>
+     *   <li>Job {@code RUNNING} → {@link Outcome#HELD_BY_ANOTHER_WORKER}. The
+     *       database cannot tell a live worker from a crashed one, so the
+     *       caller decides how long to wait.</li>
+     *   <li>Job missing → {@link IllegalStateException}.</li>
      * </ul>
      */
-    private Optional<String> claim(UUID jobId) {
+    private Claim claim(UUID jobId) {
         return transactionTemplate.execute(status -> {
             int claimed = repository.claimPending(jobId, LocalDateTime.now(),
                     QueryJobStatus.PENDING, QueryJobStatus.RUNNING);
             QueryJob job = repository.findByJobId(jobId)
                     .orElseThrow(() -> new IllegalStateException("Query job not found: " + jobId));
             if (claimed == 1) {
-                return Optional.of(job.getUserEmail());
+                return new Claim(job.getUserEmail(), null);
             }
             if (job.getStatus().isTerminal()) {
                 log.info("Ignoring duplicate delivery of query job {} (already {})", jobId, job.getStatus());
-                return Optional.<String>empty();
+                return new Claim(null, Outcome.FINISHED);
+            }
+            if (job.getStatus() == QueryJobStatus.RUNNING) {
+                return new Claim(null, Outcome.HELD_BY_ANOTHER_WORKER);
             }
             throw new IllegalStateException(
                     "Illegal query job transition: " + job.getStatus() + " -> " + QueryJobStatus.RUNNING);
         });
     }
 
-    private void transition(UUID jobId, Consumer<QueryJob> mutation) {
-        transactionTemplate.executeWithoutResult(status -> {
-            QueryJob job = repository.findByJobId(jobId)
-                    .orElseThrow(() -> new IllegalStateException("Query job not found: " + jobId));
+    /** Result of a claim attempt: the job owner if acquired, otherwise the outcome to report. */
+    private record Claim(String owner, Outcome outcome) {
+        boolean acquired() {
+            return outcome == null;
+        }
+    }
+
+    /**
+     * Applies a terminal transition while holding the job's row lock, so the
+     * state check and the write are one atomic step across all instances.
+     *
+     * @return {@code false}, changing nothing, if the job is already terminal
+     */
+    private boolean finish(UUID jobId, Consumer<QueryJob> mutation) {
+        return Boolean.TRUE.equals(transactionTemplate.execute(status -> {
+            QueryJob job = lock(jobId);
+            if (job.getStatus().isTerminal()) {
+                log.warn("Query job {} is already {}; keeping that state", jobId, job.getStatus());
+                return false;
+            }
             mutation.accept(job);
             // Managed within this transaction — dirty checking flushes on commit.
-        });
+            return true;
+        }));
+    }
+
+    private QueryJob lock(UUID jobId) {
+        return repository.findByJobIdForUpdate(jobId)
+                .orElseThrow(() -> new IllegalStateException("Query job not found: " + jobId));
     }
 
     private String serialize(QueryExecutionResponse result) {
