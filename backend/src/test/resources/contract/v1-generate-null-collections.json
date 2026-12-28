@@ -1,0 +1,12 @@
+{
+  "success": true,
+  "message": "Query executed successfully.",
+  "data": {
+    "sql": "SELECT nothing",
+    "executionTimeMs": 0,
+    "rowCount": 0,
+    "columns": null,
+    "rows": null
+  },
+  "timestamp": "<<server-local-date-time>>"
+}

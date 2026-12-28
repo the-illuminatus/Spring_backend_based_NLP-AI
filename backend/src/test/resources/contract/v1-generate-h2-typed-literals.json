@@ -1,0 +1,24 @@
+{
+  "success": true,
+  "message": "Query executed successfully.",
+  "data": {
+    "sql": "${sql}",
+    "executionTimeMs": "<<non-negative-integer>>",
+    "rowCount": 1,
+    "columns": ["INT_COL", "BIGINT_COL", "DECIMAL_COL", "DOUBLE_COL", "BOOL_COL", "TEXT_COL", "DATE_COL", "TS_COL", "NULL_COL"],
+    "rows": [
+      {
+        "INT_COL": 1,
+        "BIGINT_COL": 9007199254740993,
+        "DECIMAL_COL": 12.50,
+        "DOUBLE_COL": 1.5,
+        "BOOL_COL": true,
+        "TEXT_COL": "Alice",
+        "DATE_COL": "2026-01-02",
+        "TS_COL": "${tsColUtc}",
+        "NULL_COL": null
+      }
+    ]
+  },
+  "timestamp": "<<server-local-date-time>>"
+}

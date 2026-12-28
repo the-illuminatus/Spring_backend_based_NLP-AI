@@ -1,0 +1,11 @@
+{
+  "success": true,
+  "message": "Request processed successfully.",
+  "data": {
+    "jobId": "00000000-0000-0000-0000-0000000000aa",
+    "status": "PENDING",
+    "question": "q",
+    "createdAt": "2026-01-02T03:04:05.1234567"
+  },
+  "timestamp": "2026-01-02T03:04:05"
+}

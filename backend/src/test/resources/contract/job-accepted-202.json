@@ -1,0 +1,11 @@
+{
+  "success": true,
+  "message": "Query job accepted for processing.",
+  "data": {
+    "jobId": "${jobId}",
+    "status": "PENDING",
+    "createdAt": "${createdAt}",
+    "statusUrl": "/api/v1/queries/${jobId}"
+  },
+  "timestamp": "<<server-local-date-time>>"
+}

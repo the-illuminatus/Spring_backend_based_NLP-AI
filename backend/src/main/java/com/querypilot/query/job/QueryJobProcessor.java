@@ -1,7 +1,5 @@
 package com.querypilot.query.job;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.querypilot.constant.ApplicationConstants;
 import com.querypilot.dto.request.QueryRequest;
 import com.querypilot.dto.response.QueryExecutionResponse;
@@ -14,6 +12,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
@@ -46,6 +46,11 @@ import java.util.function.Consumer;
  *       persisted) propagates out of {@link #process} so the caller can retry
  *       or dead-letter.</li>
  * </ul>
+ *
+ * <p>Result serialisation (M2 contract): the result is written with the application's Jackson 3
+ * {@link JsonMapper} bean — the same instance Spring MVC uses to write synchronous V1 responses —
+ * so equivalent synchronous and asynchronous rows have one representation. Previously stored
+ * {@code result_json} text is never re-read or rewritten here.
  */
 @Component
 public class QueryJobProcessor {
@@ -54,18 +59,18 @@ public class QueryJobProcessor {
 
     private final QueryJobRepository repository;
     private final QueryService queryService;
-    private final ObjectMapper objectMapper;
+    private final JsonMapper jsonMapper;
     private final QueryEventEmitter eventEmitter;
     private final TransactionTemplate transactionTemplate;
 
     public QueryJobProcessor(QueryJobRepository repository,
                              QueryService queryService,
-                             ObjectMapper objectMapper,
+                             JsonMapper jsonMapper,
                              QueryEventEmitter eventEmitter,
                              PlatformTransactionManager transactionManager) {
         this.repository = repository;
         this.queryService = queryService;
-        this.objectMapper = objectMapper;
+        this.jsonMapper = jsonMapper;
         this.eventEmitter = eventEmitter;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
@@ -157,8 +162,8 @@ public class QueryJobProcessor {
 
     private String serialize(QueryExecutionResponse result) {
         try {
-            return objectMapper.writeValueAsString(result);
-        } catch (JsonProcessingException ex) {
+            return jsonMapper.writeValueAsString(result);
+        } catch (JacksonException ex) {
             throw new IllegalStateException("Failed to serialize query result", ex);
         }
     }

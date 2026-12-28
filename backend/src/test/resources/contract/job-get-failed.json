@@ -1,0 +1,14 @@
+{
+  "success": true,
+  "message": "Request processed successfully.",
+  "data": {
+    "jobId": "${jobId}",
+    "status": "FAILED",
+    "question": "count the customers",
+    "createdAt": "2026-01-02T03:04:05.123456",
+    "startedAt": "2026-01-02T03:04:06.5",
+    "completedAt": "2026-01-02T03:04:07",
+    "errorMessage": "The query could not be processed. Please try again."
+  },
+  "timestamp": "<<server-local-date-time>>"
+}

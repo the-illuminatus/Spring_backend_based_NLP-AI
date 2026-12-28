@@ -5,6 +5,14 @@ spring:
     active: ${SPRING_PROFILES_ACTIVE:dev}
   jpa:
     open-in-view: false
+  jackson:
+    datatype:
+      datetime:
+        # M2 contract (C-A): Jackson 3 writes a UTC java.util.Date / java.sql.Timestamp as "…Z" by
+        # default; Boot 3.2.4 (Jackson 2) wrote "…+00:00". This single feature restores the 3.2.4
+        # text. It affects only java.util.Date-family values (java.time types are unaffected).
+        # Deliberately NOT spring.jackson.use-jackson2-defaults, which changes ~15 other features.
+        write-utc-as-offset: true
   autoconfigure:
     # RabbitMQ and Kafka auto-configuration are imported explicitly, each only
     # when its switch is on: RabbitMQ by QueryJobMessagingConfig
@@ -13,8 +21,8 @@ spring:
     # both off (baseline mode) no connection factory is created and no
     # connection is attempted to either broker.
     exclude:
-      - org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration
-      - org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration
+      - org.springframework.boot.rabbitmq.autoconfigure.RabbitAutoConfiguration
+      - org.springframework.boot.kafka.autoconfigure.KafkaAutoConfiguration
   rabbitmq:
     host: ${SPRING_RABBITMQ_HOST:localhost}
     port: ${SPRING_RABBITMQ_PORT:5672}
@@ -47,6 +55,21 @@ spring:
         # Kafka down or unreachable. Kafka's default is 60000 ms. Event emission
         # is best-effort: on timeout the send fails, is logged and swallowed.
         max.block.ms: ${SPRING_KAFKA_PRODUCER_MAX_BLOCK_MS:5000}
+        # Phase 3 / M2, KAFKA-1: with the Kafka 4.x default (rebootstrap) the
+        # producer drops its topic metadata as soon as the broker is lost, so
+        # every send during an outage blocks for max.block.ms and the event is
+        # lost. "none" keeps the metadata, as in 3.2.4: sends return at once and
+        # are delivered after recovery (within delivery.timeout.ms, 120 s).
+        metadata.recovery.strategy: ${SPRING_KAFKA_PRODUCER_METADATA_RECOVERY_STRATEGY:none}
+    admin:
+      properties:
+        # Phase 3 / M2, fix R-a for F-1: Kafka 4.x clients default to
+        # metadata.recovery.strategy=rebootstrap (KIP-1102). With no broker,
+        # the admin client used for topic set-up rebootstraps to the same
+        # single bootstrap address in a tight loop (~66k INFO lines at
+        # startup). "none" restores the pre-4.0 behaviour for the admin
+        # client only. Provisional until verified against a real broker.
+        metadata.recovery.strategy: ${SPRING_KAFKA_ADMIN_METADATA_RECOVERY_STRATEGY:none}
 
 server:
   port: ${SERVER_PORT:8080}

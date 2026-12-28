@@ -1,6 +1,6 @@
 package com.querypilot.query.job;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.querypilot.constant.ApplicationConstants;
 import com.querypilot.dto.response.QueryExecutionResponse;
 import com.querypilot.exception.LLMException;
@@ -51,7 +51,7 @@ class QueryJobProcessorTest {
 
     @BeforeEach
     void setUp() {
-        processor = new QueryJobProcessor(repository, queryService, new ObjectMapper(), eventEmitter,
+        processor = new QueryJobProcessor(repository, queryService, JsonMapper.builder().build(), eventEmitter,
                 transactionManager);
     }
 

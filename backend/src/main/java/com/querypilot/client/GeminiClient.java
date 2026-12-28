@@ -12,7 +12,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.web.client.RestTemplateBuilder;
+import org.springframework.boot.restclient.RestTemplateBuilder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.ResourceAccessException;
@@ -41,8 +41,8 @@ public class GeminiClient implements LLMClient {
         this.geminiConfig = geminiConfig;
         Duration timeout = Duration.ofMillis(geminiConfig.getTimeout());
         this.restTemplate = restTemplateBuilder
-                .setConnectTimeout(timeout)
-                .setReadTimeout(timeout)
+                .connectTimeout(timeout)
+                .readTimeout(timeout)
                 .build();
     }
 

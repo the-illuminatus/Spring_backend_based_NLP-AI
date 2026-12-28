@@ -1,0 +1,12 @@
+{
+  "success": true,
+  "message": "Request processed successfully.",
+  "data": {
+    "jobId": "${jobId}",
+    "status": "RUNNING",
+    "question": "count the customers",
+    "createdAt": "2026-01-02T03:04:05.123456",
+    "startedAt": "2026-01-02T03:04:06.5"
+  },
+  "timestamp": "<<server-local-date-time>>"
+}

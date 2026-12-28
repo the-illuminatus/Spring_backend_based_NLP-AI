@@ -1,0 +1,14 @@
+{
+  "success": true,
+  "message": "Query executed successfully.",
+  "data": {
+    "sql": "SELECT nullable",
+    "executionTimeMs": 1,
+    "rowCount": 1,
+    "columns": ["present", "missing"],
+    "rows": [
+      {"present": "x", "missing": null}
+    ]
+  },
+  "timestamp": "<<server-local-date-time>>"
+}

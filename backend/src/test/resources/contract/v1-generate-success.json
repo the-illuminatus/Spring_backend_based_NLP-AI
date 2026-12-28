@@ -1,0 +1,15 @@
+{
+  "success": true,
+  "message": "Query executed successfully.",
+  "data": {
+    "sql": "SELECT id, name FROM customers ORDER BY id",
+    "executionTimeMs": 12,
+    "rowCount": 2,
+    "columns": ["id", "name"],
+    "rows": [
+      {"id": 1, "name": "Alice"},
+      {"id": 2, "name": "Bob"}
+    ]
+  },
+  "timestamp": "<<server-local-date-time>>"
+}

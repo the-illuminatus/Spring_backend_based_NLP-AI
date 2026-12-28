@@ -1,0 +1,5 @@
+{
+  "success": false,
+  "message": "Only read-only SELECT statements are allowed.",
+  "timestamp": "<<server-local-date-time>>"
+}

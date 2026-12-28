@@ -1,0 +1,5 @@
+{
+  "success": false,
+  "message": "Failed to execute the query against the database. Please verify your request and try again.",
+  "timestamp": "<<server-local-date-time>>"
+}

@@ -1,0 +1,8 @@
+{
+  "success": false,
+  "message": "Validation failed for the provided input.",
+  "data": {
+    "question": "Question is required."
+  },
+  "timestamp": "<<server-local-date-time>>"
+}
