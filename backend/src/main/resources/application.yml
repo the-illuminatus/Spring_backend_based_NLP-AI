@@ -110,3 +110,13 @@ querypilot:
       #           no connection attempt — e.g. RabbitMQ-only mode.
       # The same default is applied in code (KafkaEventsCondition).
       enabled: ${QUERYPILOT_EVENTS_KAFKA_ENABLED:${querypilot.messaging.enabled:false}}
+  rag:
+    # Phase 3 / RAG-1: POST /api/v1/rag/preview, which generates SQL with or without
+    # retrieved business knowledge and never executes it.
+    #   false (default) → the endpoint does not exist and no embedding call is made.
+    #   true            → the corpus (rag/knowledge.yml) is embedded with Gemini on the
+    #                     first preview that uses knowledge; startup does not call Gemini.
+    # The traditional NL2SQL flow is identical either way.
+    enabled: ${QUERYPILOT_RAG_ENABLED:false}
+    embedding-model: ${QUERYPILOT_RAG_EMBEDDING_MODEL:gemini-embedding-2}
+    embedding-dimensions: ${QUERYPILOT_RAG_EMBEDDING_DIMENSIONS:768}

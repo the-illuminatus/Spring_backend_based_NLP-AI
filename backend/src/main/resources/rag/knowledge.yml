@@ -1,0 +1,176 @@
+# RAG-1 knowledge corpus: reviewed facts about QueryPilot's own data that the
+# database schema does not show. One entry = one complete fact (logical chunk).
+#
+# - Never add user data, query history, saved queries, credentials or personal data.
+# - Do not repeat plain schema facts: the full schema is already in every prompt.
+# - Rules that must ALWAYS apply (e.g. never select users.password) belong in the
+#   fixed prompt rules (PromptBuilder), not here: retrieval may not return them.
+# - SQL examples must pass DefaultSQLValidator, and no entry may contain a retrieval
+#   test question (both tested by KnowledgeCorpusTest).
+# - Changing title, text or question changes the embedded text: re-record the test
+#   vectors (see GeminiLiveRagTest).
+
+# ------------------------------------------------------------------- rules
+- id: rule-failed-queries
+  type: RULE
+  title: Where failed queries are recorded
+  text: >-
+    Failed queries are recorded only in query_job, as rows with status = 'FAILED'; the reason is in
+    error_message. query_history contains successful queries only, so filtering it on status = 'FAILED'
+    always finds nothing. A failed synchronous query (one not submitted as a job) is not recorded anywhere.
+  tables: [query_job, query_history]
+  source: QueryServiceImpl.executeQuery; QueryJobProcessor.fail
+
+- id: rule-user-email-link
+  type: RULE
+  title: Linking queries, jobs and saved queries to users
+  text: >-
+    query_history.user_email, query_job.user_email and saved_queries.user_email each refer to users.email.
+    There is no foreign key, but this is the correct relationship for a user's name, username or role.
+    Compare ignoring letter case: LOWER(users.email) = LOWER(query_history.user_email).
+  tables: [users, query_history, query_job, saved_queries]
+  source: QueryHistoryServiceImpl.findOwnedEntry; QueryJobServiceImpl; SavedQueryServiceImpl.findOwnedEntry
+
+- id: rule-query-history-meaning
+  type: RULE
+  title: What one query_history row means
+  text: >-
+    Each query_history row is one successful run of a question, at executed_at. Running the same question
+    again adds another row, and so does each CSV or Excel export. Users can delete their own rows, so counts
+    cover only the history that still exists.
+  tables: [query_history]
+  source: QueryController; QueryServiceImpl.executeQuery; QueryHistoryController.deleteHistoryEntry
+
+- id: rule-successful-query-total
+  type: RULE
+  title: Counting all successful queries without double counting
+  text: >-
+    For the total number of successful queries, count query_history only. A completed asynchronous job also
+    writes its own query_history row, so adding completed query_job rows to query_history rows counts those
+    queries twice.
+  tables: [query_history, query_job]
+  source: QueryJobProcessor.process; QueryServiceImpl.executeQuery
+
+- id: rule-job-lifecycle
+  type: RULE
+  title: Query job status values
+  text: >-
+    query_job.status is PENDING (accepted, waiting to start), RUNNING (being processed), COMPLETED (finished
+    successfully) or FAILED (finished with an error). Unfinished jobs are PENDING or RUNNING. COMPLETED and
+    FAILED are final. The successful value here is COMPLETED, whereas query_history uses SUCCESS.
+  tables: [query_job]
+  source: QueryJobStatus
+
+- id: metric-job-wait-time
+  type: RULE
+  title: Job waiting time in the queue
+  text: >-
+    How long a job waited before processing began is started_at - created_at in query_job. Exclude rows where
+    started_at IS NULL, because those jobs never started: they are still waiting, or failed before starting.
+  tables: [query_job]
+  source: QueryJobRepository.claimPending; QueryJob.onCreate
+
+- id: metric-job-processing-time
+  type: RULE
+  title: Job processing duration
+  text: >-
+    How long a job took to process is completed_at - started_at in query_job. It includes generating the SQL
+    with the AI model as well as running it. completed_at is also set when a job fails, so filter on
+    status = 'COMPLETED' for successful jobs only.
+  tables: [query_job]
+  source: QueryJob.markCompleted; QueryJob.markFailed
+
+- id: metric-sql-execution-time
+  type: RULE
+  title: SQL execution time
+  text: >-
+    query_history.execution_time_ms is how long the generated SQL took to run in the database, in
+    milliseconds. It does not include the time the AI model needed to generate the SQL.
+  tables: [query_history]
+  source: QueryExecutionServiceImpl.execute
+
+- id: rule-user-accounts
+  type: RULE
+  title: Active and disabled user accounts
+  text: >-
+    users.active = TRUE means the account is enabled and can sign in; FALSE means it is disabled. It says
+    nothing about recent use, and no last-login time is stored. users.role is USER or ADMIN.
+  tables: [users]
+  source: CustomUserDetails.isEnabled; Role; User
+
+- id: rule-saved-queries-meaning
+  type: RULE
+  title: What a saved query is
+  text: >-
+    A saved_queries row is a query that a user chose to keep under a title. It is independent of query_history:
+    saving a query is not a run, and running it later adds nothing to saved_queries. Titles are unique per
+    user, not across users.
+  tables: [saved_queries]
+  source: SavedQuery; SavedQueryServiceImpl.save
+
+# ------------------------------------------------------------ SQL examples
+- id: example-completed-jobs-per-user
+  type: SQL_EXAMPLE
+  title: Completed jobs for each user
+  question: How many jobs has each user completed?
+  sql: >-
+    SELECT u.username, COUNT(*) AS completed_jobs
+    FROM query_job j
+    JOIN users u ON LOWER(u.email) = LOWER(j.user_email)
+    WHERE j.status = 'COMPLETED'
+    GROUP BY u.username
+    ORDER BY completed_jobs DESC
+  tables: [query_job, users]
+  source: hand-written for RAG-1
+
+- id: example-users-without-queries
+  type: SQL_EXAMPLE
+  title: Users with no recorded query
+  question: Which users have no successful query in their history?
+  sql: >-
+    SELECT u.username
+    FROM users u
+    WHERE NOT EXISTS (SELECT 1 FROM query_history h WHERE LOWER(h.user_email) = LOWER(u.email))
+    ORDER BY u.username
+  tables: [users, query_history]
+  source: hand-written for RAG-1
+
+- id: example-queries-per-day
+  type: SQL_EXAMPLE
+  title: Successful queries per day
+  question: How many queries were run on each of the last 7 days?
+  sql: >-
+    SELECT CAST(h.executed_at AS DATE) AS run_date, COUNT(*) AS queries
+    FROM query_history h
+    WHERE h.executed_at >= CURRENT_DATE - INTERVAL '6 days'
+    GROUP BY CAST(h.executed_at AS DATE)
+    ORDER BY run_date
+  tables: [query_history]
+  source: hand-written for RAG-1
+
+- id: example-longest-job-processing
+  type: SQL_EXAMPLE
+  title: Longest job processing time
+  question: Which completed job took the longest to process?
+  sql: >-
+    SELECT j.job_id, j.completed_at - j.started_at AS processing_time
+    FROM query_job j
+    WHERE j.status = 'COMPLETED'
+    ORDER BY processing_time DESC
+    LIMIT 1
+  tables: [query_job]
+  source: hand-written for RAG-1
+
+- id: example-saved-queries-ranking
+  type: SQL_EXAMPLE
+  title: Users ranked by saved queries
+  question: Which five users have saved the most queries?
+  sql: >-
+    SELECT u.username, COUNT(*) AS saved_count
+    FROM saved_queries s
+    JOIN users u ON LOWER(u.email) = LOWER(s.user_email)
+    GROUP BY u.username
+    ORDER BY saved_count DESC
+    LIMIT 5
+  tables: [saved_queries, users]
+  source: hand-written for RAG-1

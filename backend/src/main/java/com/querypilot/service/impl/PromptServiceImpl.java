@@ -6,6 +6,7 @@ import com.querypilot.dto.response.PromptResponse;
 import com.querypilot.dto.response.SchemaMetadataResponse;
 import com.querypilot.dto.response.TableMetadataResponse;
 import com.querypilot.prompt.PromptBuilder;
+import com.querypilot.rag.KnowledgeChunk;
 import com.querypilot.service.MetadataService;
 import com.querypilot.service.PromptService;
 import org.springframework.stereotype.Service;
@@ -40,6 +41,13 @@ public class PromptServiceImpl implements PromptService {
     public PromptResponse buildPrompt(PromptRequest request) {
         MetadataResponse metadata = enrichMetadata(metadataService.getDatabaseMetadata());
         String prompt = promptBuilder.buildPrompt(request.getQuestion(), metadata);
+        return PromptResponse.builder().prompt(prompt).build();
+    }
+
+    @Override
+    public PromptResponse buildAugmentedPrompt(PromptRequest request, List<KnowledgeChunk> knowledge) {
+        MetadataResponse metadata = enrichMetadata(metadataService.getDatabaseMetadata());
+        String prompt = promptBuilder.buildAugmentedPrompt(request.getQuestion(), metadata, knowledge);
         return PromptResponse.builder().prompt(prompt).build();
     }
 

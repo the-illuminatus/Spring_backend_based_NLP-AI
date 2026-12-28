@@ -40,6 +40,11 @@ public final class ApplicationConstants {
     // Prompt domain messages
     public static final String PROMPT_GENERATED_SUCCESS_MESSAGE = "Prompt generated successfully.";
 
+    // RAG preview messages
+    public static final String RAG_PREVIEW_SUCCESS_MESSAGE = "SQL preview generated. It was not executed.";
+    public static final String SQL_VALIDATION_SCOPE_NOTE =
+            "Basic pattern checks only. Passing does not mean the SQL is correct or safe to run.";
+
     // Query / LLM domain messages
     public static final String LLM_TIMEOUT_MESSAGE = "The AI model did not respond in time. Please try again.";
     public static final String LLM_REQUEST_FAILED_MESSAGE = "The AI model request failed. Please try again later.";

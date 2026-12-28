@@ -57,7 +57,15 @@ public class GeminiClient implements LLMClient {
         GeminiGenerateContentResponse geminiResponse = callGemini(geminiRequest);
         String generatedText = extractText(geminiResponse);
 
-        return LLMResponse.builder().content(generatedText).build();
+        GeminiUsageMetadata usage = geminiResponse.getUsageMetadata();
+        return LLMResponse.builder()
+                .content(generatedText)
+                .model(geminiResponse.getModelVersion() != null
+                        ? geminiResponse.getModelVersion() : geminiConfig.getModel())
+                .promptTokens(usage == null ? null : usage.getPromptTokenCount())
+                .outputTokens(usage == null ? null : usage.getCandidatesTokenCount())
+                .totalTokens(usage == null ? null : usage.getTotalTokenCount())
+                .build();
     }
 
     private GeminiGenerateContentResponse callGemini(GeminiGenerateContentRequest geminiRequest) {
@@ -161,6 +169,19 @@ public class GeminiClient implements LLMClient {
     @JsonIgnoreProperties(ignoreUnknown = true)
     private static class GeminiGenerateContentResponse {
         private List<GeminiCandidate> candidates;
+        private GeminiUsageMetadata usageMetadata;
+        private String modelVersion;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private static class GeminiUsageMetadata {
+
+        private Integer promptTokenCount;
+        private Integer candidatesTokenCount;
+        private Integer totalTokenCount;
     }
 
     @Data
