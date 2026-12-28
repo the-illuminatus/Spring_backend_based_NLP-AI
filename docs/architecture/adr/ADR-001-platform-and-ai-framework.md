@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Part A (platform): APPROVED for M2 development and validation only** (owner, 2026-12-25). Implementation and isolated validation are complete; acceptance conditions remain outstanding (see *Part A status update*). **Not approved for merge or production deployment.**<br>**Part B (Spring AI): PROPOSED**, for project-owner review, and out of scope for M2. Its classifications below take effect only when Part B is accepted. Rows marked *owner decision* restate decisions already made on 2026-12-19. |
+| Status | **Part A (platform): APPROVED for M2 development and validation only** (owner, 2026-12-25). Implementation and isolated validation are complete, including RabbitMQ and Kafka together (AC-2). Formal acceptance is pending: AC-3 and the JOB-1 + M2 integration are required before merge (see *Part A status update*). **Not approved for merge or production deployment.**<br>**Part B (Spring AI): PROPOSED**, for project-owner review, and out of scope for M2. Its classifications below take effect only when Part B is accepted. Rows marked *owner decision* restate decisions already made on 2026-12-19. |
 | Date | 2026-12-19; Part A status updated 2026-12-29 |
 | Milestone | Phase 3 / M1, spike S1 (plan `PHASE3-PLAN-FINAL.md` §6.2: "Recorded as ADR-001") |
 | Part A: platform | **Spring Boot 4.2.1** (from 3.2.4) |
@@ -89,23 +89,29 @@ The rest of this ADR is kept as written on 2026-12-19. For Part A, this section 
 
 - **Implementation:** complete on branch `feature/phase3-m2-platform-migration`, local commit `2390c0a`. It is not pushed, merged or deployed. The production baseline remains Boot 3.2.4.
 - **Tests:** 188 passed, 0 failed, 0 skipped.
-- **Isolated validation:** E6 (Hibernate 7.4.18 on a disposable 6.4.4 schema, PostgreSQL 17.10), E7 (real RabbitMQ) and E8 (real Kafka). Details and limits are in `docs/architecture/phase-3-m2.md` on that branch.
+- **Isolated validation:** E6 (Hibernate 7.4.18 on a disposable 6.4.4 schema, PostgreSQL 17.10), E7 (real RabbitMQ), E8 (real Kafka) and AC-2 (both brokers together). Details and limits are in `docs/architecture/phase-3-m2.md` on that branch.
+- **AC-2, passed on 2026-12-29:** RabbitMQ 3.13.7 and Kafka 3.8.0 ran together with `messaging.enabled=true` and Kafka on by the application's default.
+  - **Checks:** Boot 4.2.1 passed 42 of 42 (`dev` profile) and 20 of 20 (`prod` profile). The Boot 3.2.4 control passed 41 of 41. No functional regression was found.
+  - **Load:** 120 jobs, 20 synchronous queries and 6,000 additional Kafka events. The whole `dev` run had 137 jobs and 409 events, with no loss and no duplicates.
+  - **Recovery:** the application recovered from a RabbitMQ restart, a Kafka stop (54 s) and a Kafka kill (45 s) without being restarted, and no accepted job or event was lost.
+  - **Takeover:** 4.2.1 took over the Kafka consumer group from 3.2.4 without replaying events.
+  - **Limits:** JOB-1 was not triggered and remains unfixed in M2. On both versions, jobs submitted while RabbitMQ is unavailable fail immediately, and events that wait longer than 120 s in a Kafka outage are lost. A RabbitMQ crash, clusters, TLS and the packaged jar were not tested. Timings were single laptop measurements.
 - **Regression found and fixed:** KAFKA-1 (events lost during short outages) needed the same `none` setting on the producer.
 
 | # | Status | Basis |
 |---|---|---|
-| A-C1 | **PARTLY MET** | V7 and the V4b broker half (RabbitMQ on, Kafka off) passed in E7. The V4c broker half (**both brokers on**) has not been run. |
+| A-C1 | **MET for single-node brokers** | V7 and the V4b broker half (RabbitMQ on, Kafka off) passed in E7. The V4c broker half (**both brokers on**) passed in AC-2. |
 | A-C2 | **MET for a single broker** | T5 and T6 passed in E8, so R-a is no longer provisional for that setup. Several brokers were not tested. |
 | A-C3 | **LARGELY MET** | E8 compared both versions: 4.2.1 logs about one consumer reconnect per second during an outage; 3.2.4 logs none. Recovery works. No long soak was run, and the consumer configuration is unchanged. |
 | A-C4 | **MET** | Contract tests were captured on 3.2.4 first and pass on 4.2.1, with documented differences. |
 | A-C5 | **MET** | The migration notes were carried over and the full suite was re-run. |
 | A-C6 | **IN FORCE** | `querypilot_s1` is kept. |
 
-**Outstanding before M2 can be merged:**
-- a run with RabbitMQ and Kafka together (A-C1);
-- a build and start of the packaged jar, and a CI run on Boot 4.2.1.
+**Required before merge:**
+- AC-3: a build and start of the packaged jar, and a CI run on Boot 4.2.1;
+- the JOB-1 fix integrated with M2 and tested on Boot 4.2.1.
 
-Production deployment is a separate decision. It also needs a check of the real production schema.
+Production deployment is a separate decision. **Required before deployment:** compatibility with the real schemas (gate G1 in `docs/architecture/phase-3-m2.md`). Gemini timeout behaviour (G5) and Angular compatibility (G6) are follow-up validation before production readiness, not conditions for M2 acceptance.
 
 ## Part B: AI framework (Spring AI 2.1.1)
 

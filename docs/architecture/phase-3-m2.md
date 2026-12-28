@@ -1,6 +1,6 @@
 # Phase 3 — M2: Spring Boot 3.2.4 → 4.2.1 platform migration
 
-**Status:** Implemented and validated in isolation, including real RabbitMQ and Kafka brokers (E6–E8). Formal acceptance is pending. ADR-001 Part A was approved on 2026-12-25 for M2 development and validation only.
+**Status:** Implemented and validated in isolation, including real RabbitMQ and Kafka brokers, separately (E7, E8) and together (AC-2). Formal acceptance is pending. AC-3 (packaged jar and CI) and the integration of the JOB-1 fix with M2 are required before merge (see *Open gates*). ADR-001 Part A was approved on 2026-12-25 for M2 development and validation only.
 - **Branch:** `feature/phase3-m2-platform-migration`, created from the M0 commit `41a66491bfeeffbc2d1b18ba862625b9997b8ed4`.
 - **Production baseline:** Spring Boot 3.2.4. It is **not** replaced. This branch is not approved for merge or deployment.
 - **Spring AI (ADR-001 Part B):** not part of M2.
@@ -131,23 +131,54 @@ Jackson 2 is still used by:
 
 It is provided by `spring-boot-jackson2`. Moving these to Jackson 3, and `GeminiClient` to `RestClient`, is follow-up work. It is not part of M2.
 
-## Isolated validation (E6–E8)
+## Isolated validation (E6–E8 and AC-2)
 
 These runs used disposable databases and local single-node brokers. The evidence is kept outside the repository. They are not a certification of any production environment.
 
 | Item | Verified | Not verified |
 |---|---|---|
 | **E6** PostgreSQL / Hibernate: **PASS** | Against a schema created by Hibernate 6.4.4 on PostgreSQL 17.10, Hibernate 7.4.18 started with `validate` and with `update`. It executed no DDL and the schema was unchanged. Inserts and reads worked on all four tables with the existing `bigserial` IDs. | The real development and production schemas, which may have drifted; other PostgreSQL versions (Compose uses 16); real data volumes. |
-| **E7** RabbitMQ 3.13.7: **PASS** | Queue declaration, publishing, manual acks, one requeue then dead-lettering, duplicates of finished jobs, malformed messages, and recovery from a closed connection. Messages passed between 3.2.4 and 4.2.1 in both directions. | A broker restart, TLS, a cluster, other broker versions. |
-| **E8** Kafka 3.8.0 (KRaft): **PASS after the KAFKA-1 fix** | Topic creation, publishing, consuming, outage and recovery. Events passed between 3.2.4 and 4.2.1 in both directions. The admin setting `none` works with the broker up and down. Consumer-group takeover from 4.2.1 to 3.2.4. | Consumer-group takeover from 3.2.4 to 4.2.1, several brokers or partitions, TLS/SASL, other broker versions, a full producer buffer, a producer idle for over 5 minutes before an outage. |
+| **E7** RabbitMQ 3.13.7: **PASS** | Queue declaration, publishing, manual acks, one requeue then dead-lettering, duplicates of finished jobs, malformed messages, and recovery from a closed connection. Messages passed between 3.2.4 and 4.2.1 in both directions. | TLS, a cluster, other broker versions. A broker restart was not tested in E7; AC-2 covers a graceful one. |
+| **E8** Kafka 3.8.0 (KRaft): **PASS after the KAFKA-1 fix** | Topic creation, publishing, consuming, outage and recovery. Events passed between 3.2.4 and 4.2.1 in both directions. The admin setting `none` works with the broker up and down. Consumer-group takeover from 4.2.1 to 3.2.4. | Consumer-group takeover from 3.2.4 to 4.2.1 (covered later by AC-2), several brokers or partitions, TLS/SASL, other broker versions, a full producer buffer, a producer idle for over 5 minutes before an outage. |
 
 **Limits shared by E7 and E8:**
-- RabbitMQ and Kafka were never run together. E7 ran with Kafka events off, and E8 ran with in-process jobs.
+- E7 ran with Kafka events off, and E8 ran with in-process jobs. AC-2 closed this gap by running both brokers together.
 - The E8 application ran from compiled classes, not from the packaged jar.
 
 **Other E7 findings:**
 - JOB-1 (a duplicate delivery can fail a running job) was reproduced on **both** 3.2.4 and 4.2.1 with two consumers. It is a pre-existing defect. Its fix is on a separate branch and is not part of M2.
 - `Jackson2JsonMessageConverter` in Spring AMQP 4.2.1 no longer trusts all packages when it decodes from the `__TypeId__` header alone. The application's listener passes the target type, so it is not affected.
+
+### AC-2: RabbitMQ and Kafka together (PASS, 2026-12-29)
+
+The full application ran at commit `c44459f` with real RabbitMQ 3.13.7 and Kafka 3.8.0 brokers. `querypilot.messaging.enabled=true` was set and the Kafka switch was left unset, so Kafka was enabled by the application's own default. The model was a local stub. No application code or configuration was changed. The evidence is in `spikes/m2-implementation/evidence/ac2-simultaneous-brokers/` (outside the repository; start with `00-INDEX.md`).
+
+| Run | Checks passed |
+|---|---|
+| Boot 4.2.1, `dev` profile, all scenarios | 42 of 42 |
+| Boot 4.2.1, `prod` profile (`ddl-auto: validate`): startup, basic jobs, cross-check | 20 of 20 |
+| Boot 3.2.4 control, same scenarios as the `dev` run | 41 of 41 (the producer recovery check does not apply) |
+
+**No functional regression against Boot 3.2.4 was found.** Results of the 4.2.1 `dev` run:
+
+| Scenario | Result |
+|---|---|
+| Concurrent load: 120 jobs, 20 synchronous queries and 6,000 additional Kafka events | Every job and event was processed exactly once. No pool, timeout or serialisation error. |
+| RabbitMQ restarted gracefully, Kafka up | The 1 running and 3 queued jobs all completed once. The listener reconnected 3.8 s after the broker was ready (3.2.4: 0.9 s; the retry interval is 5 s). |
+| Kafka stopped for 54 s, RabbitMQ up | Jobs kept completing. All 9 delayed events arrived within 14.0 s of the broker being ready (3.2.4: 17.9 s). |
+| Kafka killed, down for 45 s, RabbitMQ up | Jobs kept completing. All 6 delayed events arrived within 1.6 s (3.2.4: 0.8 s). |
+| Both brokers down | Synchronous queries still worked. Both connections recovered without an application restart. |
+| Whole run: 137 jobs, 409 events | No loss, no duplicate result or event, dead-letter queue empty. |
+
+**Consumer-group takeover from 3.2.4 to 4.2.1** (`prod` run): M2 continued from the offset committed by 3.2.4. It consumed the one waiting event and replayed nothing.
+
+**Limits of AC-2:**
+- **JOB-1 was not triggered** and remains unfixed in M2. The job in flight finished before RabbitMQ returned, so its redelivery was ignored as a duplicate of a finished job.
+- **Jobs submitted while RabbitMQ is unavailable fail immediately** ("The service is busy"). They are not queued. Both versions behave this way.
+- **Kafka outages longer than 120 s** were not repeated. They remain a known limitation on both versions (see *Kafka findings*).
+- **The packaged jar was not used.** The application ran from compiled classes (G3).
+- **Not tested:** a RabbitMQ crash, clusters, TLS.
+- **Timings are single measurements on one laptop.** They are not performance results.
 
 ### Kafka findings
 
@@ -180,12 +211,20 @@ Limits that remain:
 | Gate | What is unverified | Needs |
 |---|---|---|
 | G1 | Hibernate 7 against the **real** development and production schemas. Prod uses `ddl-auto: validate` and dev uses `update`. E6 passed on a disposable copy of the 3.2.4 schema only. | A read-only comparison with the real schema: approval |
-| G2 | RabbitMQ and Kafka **together** on 4.2.1 (ADR-001 condition A-C1). `querypilot.messaging.enabled=true` switches both on by default. | A run with both brokers: approval |
-| G3 | The packaged jar. CI runs `mvn test` only, so it does not build one. | A package build and start |
-| G4 (E9) | CI on Boot 4.2.1 | A push: approval |
+| G3 (AC-3) | The packaged jar. CI runs `mvn test` only, so it does not build one. | A package build and start |
+| G4 (E9, AC-3) | CI on Boot 4.2.1 | A push: approval |
 | G5 | Gemini timeouts through the migrated `RestTemplateBuilder`. One real call succeeded in the platform spike with an identical `GeminiClient`; no timeout was tested. | An external call or a slow stub: approval |
 | G6 | Angular UI against 4.2.1 (dev proxy, OpenAPI 3.1 document) | Manual run |
 | G7 | C-G (TRACE 400 → 401). By decision D4 it is handled separately from M2. | A separate task |
+| G8 | The JOB-1 fix together with M2. The fix is on a separate branch based on Boot 3.2.4 and has not been run on 4.2.1. | Integration of both branches and a test run: approval |
+
+**When each gate is required:**
+- **Before merge:** AC-3 (G3 and G4) and the JOB-1 + M2 integration (G8).
+- **Before deployment:** G1, compatibility with the real schemas.
+- **Follow-up validation before production readiness:** G5 (Gemini timeouts) and G6 (Angular compatibility). They are not conditions for M2 acceptance.
+- **Separate from M2:** G7.
+
+**Closed:** G2, RabbitMQ and Kafka together on 4.2.1 (ADR-001 condition A-C1), passed in AC-2 on 2026-12-29.
 
 **Carried over from M0, unchanged by M2:** JOB-1..JOB-4 and SEC-1/SEC-2 (see `phase-3-m0.md`).
 
