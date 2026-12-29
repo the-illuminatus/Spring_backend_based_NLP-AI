@@ -517,7 +517,7 @@ mvn -B -ntp clean test
 
 The 24 skipped tests are all in `JdbcDateTimePostgresContractTest`. They need PostgreSQL credentials (`QP_PROBE_PG_PASSWORD`) and are skipped without them, in CI too. They were run separately against an isolated PostgreSQL database, and all 24 passed (see [Stage 1](#job-1--m2-integration-validation)).
 
-CI runs the same test suite (`mvn test`, without `clean`) — [`.github/workflows/backend-ci.yml`](.github/workflows/backend-ci.yml) on pushes and pull requests that touch `backend/`. It has not run on the integration branch, which has not been pushed.
+CI runs the same test suite (`mvn test`, without `clean`) — [`.github/workflows/backend-ci.yml`](.github/workflows/backend-ci.yml) on pushes and pull requests that touch `backend/`. For the integration branch, the GitHub CI result is **pending**.
 
 ### Automated tests
 
@@ -546,6 +546,13 @@ A separate manual run against **real local PostgreSQL + RabbitMQ + Kafka** (see 
 ### JOB-1 + M2 integration validation
 
 Branch `integration/job1-m2-boot421` combines the JOB-1 duplicate-delivery fix with the M2 migration to Spring Boot 4.2.1. The project owner accepted its validation on 2026-12-29. The branch is **not merged, not deployed and not production-ready**.
+
+| Step | Status |
+|---|---|
+| Local integration validation | Passed |
+| GitHub CI on this branch | Pending |
+| Merge into M2 or `main` | Not approved |
+| Production deployment | Not approved |
 
 CI did not perform any of the runs below. They were local runs on commit `ac45f38`, with isolated databases and brokers and a stub in place of the AI model. Stages 2A and 2B used the packaged JAR, running as two application instances.
 
@@ -697,7 +704,7 @@ Spring_backend_based_NLP-AI/
 - `main` — stable V1 baseline.
 - `feature/phase2-event-driven-nl2sql` — Phase 2 implementation. **Not merged into `main`.**
 - `feature/phase3-m0-stabilisation` — Phase 3 M0 stabilisation, branched from the Phase 2 branch. **Not merged.**
-- `integration/job1-m2-boot421` — JOB-1 fix + M2 migration (Spring Boot 4.2.1). Local only, **not pushed and not merged.**
+- `integration/job1-m2-boot421` — JOB-1 fix + M2 migration (Spring Boot 4.2.1). GitHub CI pending. **Not merged.**
 
 ---
 
