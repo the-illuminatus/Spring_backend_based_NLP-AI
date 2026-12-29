@@ -101,6 +101,13 @@ querypilot:
     # The V1 synchronous endpoint POST /api/v1/query/generate is unaffected
     # either way. SSE is not implemented. See docs/architecture/phase-2.md.
     enabled: ${QUERYPILOT_MESSAGING_ENABLED:false}
+    # JOB-1: a delivery for a job that another worker is still running is
+    # parked and re-checked every recheck-delay-ms. A job still RUNNING after
+    # max-rechecks (default 40 x 15 s = 10 min) is presumed abandoned by a
+    # crashed worker and marked FAILED. Keep the product well above the longest
+    # legitimate query, and use the same values on every instance.
+    recheck-delay-ms: ${QUERYPILOT_MESSAGING_RECHECK_DELAY_MS:15000}
+    max-rechecks: ${QUERYPILOT_MESSAGING_MAX_RECHECKS:40}
   events:
     kafka:
       # Phase 3 / M0: publish query lifecycle events (REQUESTED, STARTED,
