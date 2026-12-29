@@ -517,7 +517,7 @@ mvn -B -ntp clean test
 
 The 24 skipped tests are all in `JdbcDateTimePostgresContractTest`. They need PostgreSQL credentials (`QP_PROBE_PG_PASSWORD`) and are skipped without them, in CI too. They were run separately against an isolated PostgreSQL database, and all 24 passed (see [Stage 1](#job-1--m2-integration-validation)).
 
-CI runs the same test suite (`mvn test`, without `clean`) — [`.github/workflows/backend-ci.yml`](.github/workflows/backend-ci.yml) on pushes and pull requests that touch `backend/`. For the integration branch, the GitHub CI result is **pending**.
+CI runs the same test suite (`mvn test`, without `clean`) — [`.github/workflows/backend-ci.yml`](.github/workflows/backend-ci.yml) on pushes and pull requests that touch `backend/`. It passed on the integration branch at commit `adaa149` ([run 52492600022](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52492600022)). The counts above come from the local run, not from the CI log.
 
 ### Automated tests
 
@@ -550,7 +550,7 @@ Branch `integration/job1-m2-boot421` combines the JOB-1 duplicate-delivery fix w
 | Step | Status |
 |---|---|
 | Local integration validation | Passed |
-| GitHub CI on this branch | Pending |
+| GitHub CI on this branch (`backend-ci`, `mvn test`) | Passed at commit `adaa149` ([run 52492600022](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52492600022)) |
 | Merge into M2 or `main` | Not approved |
 | Production deployment | Not approved |
 
@@ -704,7 +704,7 @@ Spring_backend_based_NLP-AI/
 - `main` — stable V1 baseline.
 - `feature/phase2-event-driven-nl2sql` — Phase 2 implementation. **Not merged into `main`.**
 - `feature/phase3-m0-stabilisation` — Phase 3 M0 stabilisation, branched from the Phase 2 branch. **Not merged.**
-- `integration/job1-m2-boot421` — JOB-1 fix + M2 migration (Spring Boot 4.2.1). GitHub CI pending. **Not merged.**
+- `integration/job1-m2-boot421` — JOB-1 fix + M2 migration (Spring Boot 4.2.1). GitHub CI passed. **Not merged.**
 
 ---
 

@@ -2,7 +2,7 @@
 
 **Status:** Implemented and validated in isolation, including real RabbitMQ and Kafka brokers, separately (E7, E8) and together (AC-2). AC-3 (packaged jar and CI) is closed. The integration with the JOB-1 fix (gate G8) was validated and accepted on 2026-12-29 (see *JOB-1 + M2 integration validation*). Merge and deployment are separate decisions and are not approved. ADR-001 Part A was approved on 2026-12-25 for M2 development and validation only.
 - **Branch:** `feature/phase3-m2-platform-migration`, created from the M0 commit `41a66491bfeeffbc2d1b18ba862625b9997b8ed4`.
-- **Integration branch:** `integration/job1-m2-boot421`, merge commit `ac45f3819eea201f65d1dd9808a25a8e8632655d` (M2 `eb145ef` + JOB-1 `65703a0`). GitHub CI is pending. Not approved for merge or deployment.
+- **Integration branch:** `integration/job1-m2-boot421`, merge commit `ac45f3819eea201f65d1dd9808a25a8e8632655d` (M2 `eb145ef` + JOB-1 `65703a0`). GitHub CI passed (see *JOB-1 + M2 integration validation*). Not approved for merge or deployment.
 - **Production baseline:** Spring Boot 3.2.4. It is **not** replaced. This branch is not approved for merge or deployment.
 - **Spring AI (ADR-001 Part B):** not part of M2.
 
@@ -242,7 +242,9 @@ Limits that remain:
 
 **Status: accepted by the project owner on 2026-12-29.** This closes gate G8. It does not make the application production-ready (see *Production readiness*).
 
-All stages tested commit `ac45f3819eea201f65d1dd9808a25a8e8632655d`. They were local runs with isolated databases and brokers, and a local stub replaced the model. CI performed none of them. The GitHub CI run for the integration branch is separate and still pending. Stages 2A and 2B ran the packaged jar (SHA-256 `dc8e6bc67f4e9a560f6bd655bf7303b9ead40518397c48354c810411c3985cf9`) as two instances with the `prod` profile and the default recheck settings (40 × 15 s).
+All stages tested commit `ac45f3819eea201f65d1dd9808a25a8e8632655d`. They were local runs with isolated databases and brokers, and a local stub replaced the model. CI performed none of them. Stages 2A and 2B ran the packaged jar (SHA-256 `dc8e6bc67f4e9a560f6bd655bf7303b9ead40518397c48354c810411c3985cf9`) as two instances with the `prod` profile and the default recheck settings (40 × 15 s).
+
+**GitHub CI: passed, separately from these stages.** Workflow `backend-ci`, [run 52492600022](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52492600022), was started by the push of commit `adaa149b7d7de243bc99b2bad6b513f866d764a3`. Its only job, `test`, ran `mvn test` successfully. It used H2 and mocked brokers, so it did not repeat the PostgreSQL, RabbitMQ, Kafka or packaged-jar validation. The integration test counts (219 run, 195 passed, 24 skipped) come from the local run; the CI log was not checked for counts.
 
 **Merge:** two text conflicts were resolved, in the imports of `QueryJobMessagingConfig` and the class comment of `QueryJobProcessor`. One M2 test expectation was changed: when a result cannot be serialised, the job now becomes `FAILED` instead of staying `RUNNING`, as JOB-1 intends (`HistoricalJobResultCompatibilityTest`).
 
@@ -347,7 +349,7 @@ The evidence is outside the repository, in `spikes/job1-m2-integration/`. Start 
 | G7 | C-G (TRACE 400 → 401). By decision D4 it is handled separately from M2. | A separate task |
 
 **When each gate is required:**
-- **Before merge:** no local validation gate is open. GitHub CI for the integration branch is pending, and the merge itself still needs approval.
+- **Before merge:** no validation gate is open; GitHub CI passed on the integration branch. The merge itself still needs approval.
 - **Before deployment:** G1, compatibility with the real schemas.
 - **Follow-up validation before production readiness:** G5 (Gemini timeouts) and G6 (Angular compatibility). They are not conditions for M2 acceptance.
 - **Separate from M2:** G7.

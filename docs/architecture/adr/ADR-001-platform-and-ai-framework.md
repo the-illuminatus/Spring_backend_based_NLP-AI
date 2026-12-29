@@ -103,7 +103,7 @@ The rest of this ADR is kept as written on 2026-12-19. For Part A, this section 
   - **Limits:** the 24 skipped tests are the PostgreSQL contract tests, which need a local database and last passed locally. The jar was not run against real brokers, the real schemas or a real model.
   - **Follow-up, not blocking:** an unknown URL returns 500 instead of 404. The handler is identical in M0, so this predates M2 (inferred).
   - **Evidence:** `spikes/m2-implementation/evidence/ac3-packaged-jar/00-INDEX.md` (outside the repository).
-- **JOB-1 + M2 integration, accepted on 2026-12-29:** commit `ac45f3819eea201f65d1dd9808a25a8e8632655d` on branch `integration/job1-m2-boot421`. PostgreSQL, RabbitMQ and Kafka were validated locally with real servers, the last two with the packaged jar. GitHub CI for this branch is pending. Results, limits and two accepted follow-ups are in `docs/architecture/phase-3-m2.md` on that branch.
+- **JOB-1 + M2 integration, accepted on 2026-12-29:** commit `ac45f3819eea201f65d1dd9808a25a8e8632655d` on branch `integration/job1-m2-boot421`. PostgreSQL, RabbitMQ and Kafka were validated locally with real servers, the last two with the packaged jar. Separately, GitHub CI (`backend-ci`, `mvn test`) passed on commit `adaa149b7d7de243bc99b2bad6b513f866d764a3` of this branch ([run 52492600022](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52492600022)); it did not repeat the local server tests. Results, limits and two accepted follow-ups are in `docs/architecture/phase-3-m2.md` on that branch.
 - **Regression found and fixed:** KAFKA-1 (events lost during short outages) needed the same `none` setting on the producer.
 
 | # | Status | Basis |
