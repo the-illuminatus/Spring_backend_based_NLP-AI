@@ -110,6 +110,7 @@ connection factory and makes no connection attempt** (verified by
 | Infrastructure failure after this worker claimed the job (e.g. `COMPLETED` can't persist) | `FAILED`, set by the worker holding the claim | dead-lettered at once — a claimed job is never run again |
 | Job `RUNNING` under **another** worker's claim (JOB-1) | unchanged | parked in `query.process.recheck`, then **acked**; looked at again after `recheck-delay-ms` |
 | Job still `RUNNING` after `max-rechecks` (worker presumed crashed) | `FAILED` | dead-lettered |
+| Job `RUNNING` under another worker's claim, but the message cannot be parked (for example, the recheck queue is missing) | unchanged: a live worker still finishes the job; if the worker is dead, the job **stays `RUNNING`** (see *Not solved yet*) | requeued once, then dead-lettered |
 | Duplicate delivery of a `COMPLETED` / `FAILED` job (M0) | unchanged | **acked** and ignored — no events, no re-run |
 
 No custom retry framework — a single redelivery driven by the AMQP
@@ -148,7 +149,7 @@ in this phase.
 |---|---|
 | topic | `query.events` — one topic, 1 partition, 1 replica (local KRaft broker) |
 | message | JSON `QueryEvent` — `eventType`, `jobId`, `timestamp`, plus `rowCount` (COMPLETED) or `errorMessage` (FAILED, safe text only) |
-| key | `jobId` — all lifecycle events for one query stay ordered within a partition |
+| key | `jobId` — all lifecycle events for one query go to the same partition; this does not guarantee their lifecycle order (see *Not solved yet*) |
 | producer | `KafkaTemplate<String,String>`; failures are logged and swallowed; a send blocks at most `max.block.ms = 5000` ms when Kafka is unavailable (M0) |
 | consumer | one `@KafkaListener` — `QueryLifecycleListener`, group `querypilot-lifecycle` |
 
@@ -267,6 +268,11 @@ All local, open-source, zero-cost.
   A job stuck `RUNNING` after a crash is not re-driven (it is marked `FAILED`
   once the recheck period is over; in-process jobs are not recovered after a restart — a
   recovery sweeper is planned for Phase 3 / M6).
+- Stale `RUNNING` jobs — if a worker dies **and** `query.process.recheck` is
+  unavailable, the message is dead-lettered but nothing marks the job `FAILED`,
+  so it can stay `RUNNING` indefinitely. This is an operational recovery
+  limitation: an operator has to find and resolve such a job. A future stale-job
+  recovery mechanism may address it.
 - Result-size limits — a completed job stores its full result as JSON.
 - Transactional outbox / publisher confirms — a RabbitMQ publish that fails
   after the job is persisted marks the job `FAILED`; a publish silently lost by
@@ -274,6 +280,12 @@ All local, open-source, zero-cost.
   failure is logged and the event is simply lost. Kafka event delivery is
   best-effort.
 - Event ordering across producers — `QUERY_REQUESTED` (API thread) and
-  `QUERY_STARTED` (consumer thread) share the `jobId` key but are emitted from
-  different threads, so a rare out-of-order append is possible; timestamps in
-  the events disambiguate.
+  `QUERY_STARTED` / `QUERY_COMPLETED` (consumer thread) share the `jobId` key,
+  but they can come from different application instances. Kafka preserves
+  record order within a partition, but independent producers do not have a
+  coordinated global ordering guarantee. Events from different application
+  instances can therefore arrive at the broker in an order different from their
+  logical lifecycle order: `QUERY_REQUESTED` can be stored after later events.
+  This was observed in 5 of 175 jobs (see `phase-3-m2.md`). Consumers must not
+  assume a global event order. Sorting by timestamp and checking state
+  transitions can reduce the problem but do not guarantee the order.

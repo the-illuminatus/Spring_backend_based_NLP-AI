@@ -4,7 +4,7 @@
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.2.4-brightgreen)
 ![Angular](https://img.shields.io/badge/Angular-19-red)
 ![Messaging](https://img.shields.io/badge/RabbitMQ%20%2B%20Kafka-optional-blue)
-![Tests](https://img.shields.io/badge/tests-78%20passing-success)
+![Tests](https://img.shields.io/badge/tests-195%20passed%2C%2024%20skipped-success)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
 QueryPilot turns natural-language questions into SQL: a Spring Boot backend grounds a prompt in live PostgreSQL metadata, Google Gemini generates a candidate `SELECT`, that SQL is validated, and only then is it executed read-only against PostgreSQL. An Angular 19 client sits on the JWT-secured REST API.
@@ -12,6 +12,8 @@ QueryPilot turns natural-language questions into SQL: a Spring Boot backend grou
 **V1** is the stable synchronous application. **Phase 2** is an *additive* enhancement that adds an asynchronous, event-driven path — **RabbitMQ** for work dispatch and **Kafka** for lifecycle events — behind a single feature flag. Phase 2 **does not replace V1**: the synchronous endpoint is unchanged, and with messaging disabled the application runs with PostgreSQL alone. All infrastructure is designed to run locally (Docker Compose); there is no cloud or Kubernetes requirement.
 
 > `main` = stable V1 baseline · `feature/phase2-event-driven-nl2sql` = Phase 2 implementation (not merged into `main`).
+>
+> This branch (`integration/job1-m2-boot421`) runs on **Spring Boot 4.2.1**. Other parts of this README still describe the Spring Boot 3.2.4 baseline. See [JOB-1 + M2 integration](#job-1--m2-integration-validation).
 
 ---
 
@@ -23,7 +25,7 @@ QueryPilot turns natural-language questions into SQL: a Spring Boot backend grou
 | **NL2SQL** | Live PostgreSQL metadata discovery · metadata-grounded Prompt Engine · Google Gemini generation via a provider-neutral `LLMClient` · keyword/shape SQL validation (single read-only `SELECT`) · read-only execution via a provider-neutral `DatabaseClient` · per-user query history · saved queries · CSV / Excel export |
 | **Phase 2 messaging** | `QueryJob` entity + state machine · async API (`POST /api/v1/queries`, `GET /api/v1/queries/{id}`) · in-process executor fallback · RabbitMQ work queue (`query.process`) with **manual acknowledgement**, single redelivery, and a dead-letter queue · Kafka lifecycle events (`query.events`, JSON, keyed by `jobId`) · one Kafka consumer (lifecycle projection) · `querypilot.messaging.enabled` (RabbitMQ) and `querypilot.events.kafka.enabled` (Kafka, defaults to the former) feature flags · local Docker Compose stack (KRaft Kafka behind the `kafka` profile, no ZooKeeper) |
 | **Security** | Stateless JWT filter chain · every endpoint except `/auth/**` and Swagger requires a bearer token · BCrypt password hashing · `QueryJob` reads are owner-scoped · LLM output always passes `SQLValidator` before execution · broker payloads carry metadata only (no SQL, no credentials, no result rows) |
-| **Testing** | 109 automated tests (JUnit 5, Mockito, H2, `ApplicationContextRunner`) · V1 regression test · state-machine, ownership, worker-owner propagation, atomic job claim / duplicate delivery, ack/retry/DLQ, event-publishing, switch-wiring and broker-disabled coverage · backend CI workflow · a real local PostgreSQL + RabbitMQ + Kafka smoke test (Phase 2) |
+| **Testing** | 219 automated tests, 24 of which need PostgreSQL credentials (JUnit 5, Mockito, H2, `ApplicationContextRunner`) · V1 regression test · state-machine, ownership, worker-owner propagation, atomic job claim / duplicate delivery, ack/retry/DLQ, event-publishing, switch-wiring and broker-disabled coverage · backend CI workflow · a real local PostgreSQL + RabbitMQ + Kafka smoke test (Phase 2) |
 
 ---
 
@@ -318,7 +320,7 @@ flowchart LR
 | Topic | `query.events` — `NewTopic`, 1 partition, 1 replica. |
 | Events | `QUERY_REQUESTED`, `QUERY_STARTED`, `QUERY_COMPLETED` (carries `rowCount`), `QUERY_FAILED` (carries the safe message). |
 | Message | `QueryEvent` record — `{ eventType, jobId, timestamp, rowCount?, errorMessage? }`, JSON, `@JsonInclude(NON_NULL)`. |
-| Key | `jobId` — all events for one query stay ordered within the partition. |
+| Key | `jobId` — all events for one query go to the same partition. This does not guarantee their lifecycle order (see *Current Limitations*). |
 | Consumer | One `@KafkaListener` (`QueryLifecycleListener`), group `querypilot-lifecycle`, `auto-offset-reset = earliest`. Logs each event and keeps the latest event per job in a bounded in-memory map. Never runs SQL, calls Gemini, or mutates `QueryJob`. |
 | Send failures | Logged and swallowed — they never affect the `QueryJob` outcome or the API response (**best-effort delivery**). With Kafka unavailable, each send waits at most `max.block.ms = 5000` ms before failing. |
 | Switch | `querypilot.events.kafka.enabled` (`QUERYPILOT_EVENTS_KAFKA_ENABLED`); unset → follows `querypilot.messaging.enabled`. When off, `NoOpQueryEventEmitter` is active and no Kafka bean exists. |
@@ -511,7 +513,11 @@ cd backend
 mvn -B -ntp clean test
 ```
 
-**Current result: 109 tests · 0 failures · 0 errors · 0 skipped** (Phase 2 baseline: 47). The same command runs in CI — [`.github/workflows/backend-ci.yml`](.github/workflows/backend-ci.yml) on pushes and pull requests that touch `backend/`.
+**Current result: 219 tests · 195 passed · 0 failed · 24 skipped** (local run on the integrated code; Phase 2 baseline: 47).
+
+The 24 skipped tests are all in `JdbcDateTimePostgresContractTest`. They need PostgreSQL credentials (`QP_PROBE_PG_PASSWORD`) and are skipped without them, in CI too. They were run separately against an isolated PostgreSQL database, and all 24 passed (see [Stage 1](#job-1--m2-integration-validation)).
+
+CI runs the same test suite (`mvn test`, without `clean`) — [`.github/workflows/backend-ci.yml`](.github/workflows/backend-ci.yml) on pushes and pull requests that touch `backend/`. It has not run on the integration branch, which has not been pushed.
 
 ### Automated tests
 
@@ -537,11 +543,25 @@ Run against **H2**, **Mockito mocks** of `KafkaTemplate` / `RabbitTemplate` / AM
 
 A separate manual run against **real local PostgreSQL + RabbitMQ + Kafka** (see *Live Verification* below). The automated broker tests use mocks and are **not** a live-broker integration test.
 
+### JOB-1 + M2 integration validation
+
+Branch `integration/job1-m2-boot421` combines the JOB-1 duplicate-delivery fix with the M2 migration to Spring Boot 4.2.1. The project owner accepted its validation on 2026-12-29. The branch is **not merged, not deployed and not production-ready**.
+
+CI did not perform any of the runs below. They were local runs on commit `ac45f38`, with isolated databases and brokers and a stub in place of the AI model. Stages 2A and 2B used the packaged JAR, running as two application instances.
+
+| Stage | Result |
+|---|---|
+| **1. PostgreSQL 17.10** | All 24 PostgreSQL contract tests and all 46 JOB-1 job tests passed. In 15,000 rounds of competing workers, no job was finalised twice. |
+| **2A. RabbitMQ 3.13.7** | Duplicates, competing instances, broker restart and kill, and dead-lettering passed. The first run stopped at 60 of 61 checks because a timing check on crash recovery was too strict. That scenario was rerun in full with a corrected check: 14 of 14. A follow-up check showed that a restarted instance processes jobs itself: 11 of 11. |
+| **2B. Kafka 3.8.0, with RabbitMQ** | 106 of 106 checks passed. 175 jobs produced 525 events, with no event lost or duplicated. JOB-1 crash recovery with Kafka on took 600.4 s and 40 rechecks, as configured. |
+
+Details, limits and evidence locations: [`docs/architecture/phase-3-m2.md`](docs/architecture/phase-3-m2.md#job-1--m2-integration-validation).
+
 ---
 
 ## Live Verification
 
-A real local smoke test was run during Phase 2 with `QUERYPILOT_MESSAGING_ENABLED=true` against running PostgreSQL, RabbitMQ, and Kafka. Phase 3 / M0 manual results (in-process `COMPLETED` with owner-scoped history; Kafka-unavailable timings; RabbitMQ scenarios still outstanding) are recorded in [`docs/architecture/phase-3-m0.md`](docs/architecture/phase-3-m0.md).
+A real local smoke test was run during Phase 2 with `QUERYPILOT_MESSAGING_ENABLED=true` against running PostgreSQL, RabbitMQ, and Kafka. Phase 3 / M0 manual results (in-process `COMPLETED` with owner-scoped history; Kafka-unavailable timings; RabbitMQ scenarios outstanding at that time) are recorded in [`docs/architecture/phase-3-m0.md`](docs/architecture/phase-3-m0.md). The later runs with real brokers are described in [JOB-1 + M2 integration validation](#job-1--m2-integration-validation).
 
 **Verified live:**
 
@@ -578,7 +598,7 @@ A real local smoke test was run during Phase 2 with `QUERYPILOT_MESSAGING_ENABLE
 
 - **V1 stays stable.** The synchronous endpoint and its pipeline classes are untouched; a regression test guards the contract.
 - **Phase 2 is additive.** New packages, new endpoints, new config — nothing V1 depends on changed.
-- **Two brokers, two clear jobs.** RabbitMQ for work dispatch (a worker acts, acks, retries, dead-letters); Kafka for lifecycle events (consumers observe, replayable, keyed for ordering).
+- **Two brokers, two clear jobs.** RabbitMQ for work dispatch (a worker acts, acks, retries, dead-letters); Kafka for lifecycle events (consumers observe, replayable, keyed by `jobId`).
 - **One processing core.** Both the in-process executor and the RabbitMQ consumer call the same `QueryJobProcessor`, which calls the same `QueryService`. The NL2SQL logic exists once.
 - **`SQLValidator` is mandatory** on every path.
 - **Messaging is fully optional.** With the messaging flag off and the Kafka flag unset, no broker code loads and no connection is attempted — V1 runs on PostgreSQL alone.
@@ -590,16 +610,27 @@ A real local smoke test was run during Phase 2 with `QUERYPILOT_MESSAGING_ENABLE
 
 - Single Spring Boot service; single-node local Kafka; one Kafka partition.
 - Kafka publication is **best-effort** — a failed send logs and drops the event (no transactional outbox).
+- Kafka events of one job can be stored **out of order**: `QUERY_REQUESTED` may come after `QUERY_STARTED` or `QUERY_COMPLETED`, because different application instances publish them. Kafka preserves record order within a partition, but independent producers do not have a coordinated global ordering guarantee. Events from different application instances can therefore arrive at the broker in an order different from their logical lifecycle order. Consumers must not assume lifecycle order.
 - RabbitMQ retry is a **single redelivery**; the DLQ is **passive** (no automatic reprocessing or alerting). A job left `RUNNING` by a crashed worker is marked `FAILED` after the recheck period (about 10 minutes), not resumed.
+- If a worker dies **and** the queue `query.process.recheck` is unavailable, the message goes to the DLQ but the job can stay `RUNNING` indefinitely. There is no automatic recovery for this yet.
 - No RabbitMQ publisher confirms — a publish lost after the job is saved leaves the job `PENDING`.
 - In-process jobs are not recovered after a restart (a recovery sweeper is planned for Phase 3 / M6).
 - With the Kafka switch on and Kafka down, startup takes about 49 s (pre-existing topic-creation timeout).
 - `QueryJob` results are stored locally as JSON with no size cap or retention policy.
 - No SSE / live-streaming endpoint — clients poll.
 - The lifecycle projection is in-memory (bounded, LRU) and is lost on restart; it has no read endpoint.
-- The live `COMPLETED` path over **RabbitMQ** has not been verified against a real broker; the in-process `COMPLETED` path was verified live in Phase 3 / M0 (see [`docs/architecture/phase-3-m0.md`](docs/architecture/phase-3-m0.md)).
+- The live `COMPLETED` path over **RabbitMQ** was verified with a real broker and a stub model, not with a real Gemini call; the in-process `COMPLETED` path was verified live in Phase 3 / M0 (see [`docs/architecture/phase-3-m0.md`](docs/architecture/phase-3-m0.md)).
 
-These are scoping choices for a local, single-service demo, not defects.
+Most of these are scoping choices for a local, single-service demo. The two about event order and jobs left `RUNNING` are recorded follow-ups.
+
+### Not production-ready
+
+Accepting the JOB-1 + M2 integration does not make the application ready for production. Still open:
+
+- **SEC-1** — generated SQL has no dedicated read-only database identity. It runs with the application's own database user.
+- **SEC-2** — generated SQL has no execution timeout, row limit or read-only transaction.
+- **Schemas** — Spring Boot 4.2.1 / Hibernate 7 has not been checked against the real development and production schemas.
+- **Other follow-ups** — listed under *Production readiness* in [`docs/architecture/phase-3-m2.md`](docs/architecture/phase-3-m2.md#production-readiness).
 
 ---
 
@@ -633,14 +664,15 @@ Spring_backend_based_NLP-AI/
 │       │   ├── validator/           SQLValidator / DefaultSQLValidator
 │       │   ├── config/              JWT, Gemini, OpenAPI, MessagingProperties, KafkaEventsCondition
 │       │   ├── dto/ · entity/ · repository/ · security/ · exception/ · export/ · prompt/
-│       └── test/java/com/querypilot/  109 tests (JUnit 5, Mockito, H2, ApplicationContextRunner)
+│       └── test/java/com/querypilot/  219 tests (JUnit 5, Mockito, H2, ApplicationContextRunner)
 ├── frontend/                        Angular 19 + Angular Material client
 ├── docker/
 │   └── docker-compose.yml           postgres · rabbitmq · kafka (KRaft) + kafka-ui behind the kafka profile
 ├── docs/
 │   └── architecture/
 │       ├── phase-2.md               detailed Phase 2 design notes
-│       └── phase-3-m0.md            Phase 3 M0 stabilisation — changes, evidence, open checks
+│       ├── phase-3-m0.md            Phase 3 M0 stabilisation — changes, evidence, open checks
+│       └── phase-3-m2.md            Phase 3 M2 migration to Boot 4.2.1 and JOB-1 integration — evidence, open gates
 ├── .github/workflows/
 │   └── backend-ci.yml               backend build + tests
 └── README.md
@@ -656,6 +688,8 @@ Spring_backend_based_NLP-AI/
 
 **Phase 3 / M0 (branch `feature/phase3-m0-stabilisation`)** — stabilisation of the Phase 2 path: explicit job-owner propagation (fixes `FAILED` RabbitMQ jobs), atomic job claim and duplicate-delivery handling, a separate Kafka switch, bounded Kafka blocking, RabbitMQ prefetch/concurrency limits, Kafka behind a Compose profile, and backend CI. 78 automated tests pass; in-process `COMPLETED` verified live; RabbitMQ / Kafka scenarios and Compose validation are outstanding (Docker not available) — see [`docs/architecture/phase-3-m0.md`](docs/architecture/phase-3-m0.md).
 
+**Phase 3 / JOB-1 + M2 integration (branch `integration/job1-m2-boot421`)** — the JOB-1 duplicate-delivery fix together with the migration to Spring Boot 4.2.1. Validation accepted on 2026-12-29: 195 tests passed, 0 failed, 24 skipped, plus local runs with real PostgreSQL, RabbitMQ and Kafka (see [validation](#job-1--m2-integration-validation)). Not production-ready.
+
 **Phase 2 verification** — 47 automated tests passing; a real local PostgreSQL + RabbitMQ + Kafka smoke test completed (RabbitMQ publish → consume → ack verified; Kafka lifecycle events verified; V1 verified independently; async API verified; `PENDING → RUNNING → FAILED` observed live). A live successful Gemini generation was **not** verified in this environment (no Gemini key) — the `COMPLETED` path is covered by automated tests.
 
 **Branches**
@@ -663,6 +697,7 @@ Spring_backend_based_NLP-AI/
 - `main` — stable V1 baseline.
 - `feature/phase2-event-driven-nl2sql` — Phase 2 implementation. **Not merged into `main`.**
 - `feature/phase3-m0-stabilisation` — Phase 3 M0 stabilisation, branched from the Phase 2 branch. **Not merged.**
+- `integration/job1-m2-boot421` — JOB-1 fix + M2 migration (Spring Boot 4.2.1). Local only, **not pushed and not merged.**
 
 ---
 
