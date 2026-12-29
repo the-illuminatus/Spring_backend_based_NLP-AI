@@ -1,6 +1,6 @@
 # Phase 3 — M2: Spring Boot 3.2.4 → 4.2.1 platform migration
 
-**Status:** Implemented and validated in isolation, including real RabbitMQ and Kafka brokers, separately (E7, E8) and together (AC-2). Formal acceptance is pending. AC-3 (packaged jar and CI) and the integration of the JOB-1 fix with M2 are required before merge (see *Open gates*). ADR-001 Part A was approved on 2026-12-25 for M2 development and validation only.
+**Status:** Implemented and validated in isolation, including real RabbitMQ and Kafka brokers, separately (E7, E8) and together (AC-2). AC-3 (packaged jar and CI) is closed. Formal acceptance of M2 is pending: the integration of the JOB-1 fix with M2 is still required before merge (see *Open gates*). ADR-001 Part A was approved on 2026-12-25 for M2 development and validation only.
 - **Branch:** `feature/phase3-m2-platform-migration`, created from the M0 commit `41a66491bfeeffbc2d1b18ba862625b9997b8ed4`.
 - **Production baseline:** Spring Boot 3.2.4. It is **not** replaced. This branch is not approved for merge or deployment.
 - **Spring AI (ADR-001 Part B):** not part of M2.
@@ -131,7 +131,7 @@ Jackson 2 is still used by:
 
 It is provided by `spring-boot-jackson2`. Moving these to Jackson 3, and `GeminiClient` to `RestClient`, is follow-up work. It is not part of M2.
 
-## Isolated validation (E6–E8 and AC-2)
+## Isolated validation (E6–E8, AC-2 and AC-3)
 
 These runs used disposable databases and local single-node brokers. The evidence is kept outside the repository. They are not a certification of any production environment.
 
@@ -176,9 +176,39 @@ The full application ran at commit `c44459f` with real RabbitMQ 3.13.7 and Kafka
 - **JOB-1 was not triggered** and remains unfixed in M2. The job in flight finished before RabbitMQ returned, so its redelivery was ignored as a duplicate of a finished job.
 - **Jobs submitted while RabbitMQ is unavailable fail immediately** ("The service is busy"). They are not queued. Both versions behave this way.
 - **Kafka outages longer than 120 s** were not repeated. They remain a known limitation on both versions (see *Kafka findings*).
-- **The packaged jar was not used.** The application ran from compiled classes (G3).
+- **The packaged jar was not used.** The application ran from compiled classes. AC-3 tested the jar later, but without brokers.
 - **Not tested:** a RabbitMQ crash, clusters, TLS.
 - **Timings are single measurements on one laptop.** They are not performance results.
+
+### AC-3: packaged jar and CI (CLOSED, 2026-12-29)
+
+Both parts were run on commit `74dd758f0b33b0e2868289b8aacf6b4e0a2cbe70` and accepted by the project owner. The evidence for the jar is in `spikes/m2-implementation/evidence/ac3-packaged-jar/` (outside the repository; start with `00-INDEX.md`).
+
+**AC-3 is not a broker test.** AC-2 tested real RabbitMQ and Kafka brokers, with the application running from compiled classes. AC-3 tested the packaged jar without any broker. The packaged jar has not been run against real brokers.
+
+**GitHub CI: passed.** [Run 52448993869](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52448993869) ran `mvn test` on Linux with Java 21. CI does not build or start the jar; that was done locally.
+
+**Local build: passed.** `mvn package` ran 188 tests: 0 failures, 0 errors, **24 skipped**. It produced `querypilot-1.0-SNAPSHOT.jar` (110 MB, Spring Boot 4.2.1, no DevTools or H2).
+
+The jar was started with `java -jar` against a new PostgreSQL 17.10 database, with its own user that is not a superuser:
+
+| Run | Result |
+|---|---|
+| `prod` profile (`ddl-auto: validate`), empty database | Refused to start (missing table), exit code 1. Nothing was created. |
+| `dev` profile (`ddl-auto: update`), same database | Started in 10.3 s and created the 4 tables. Authentication, metadata, queries, exports, jobs, history, saved queries, OpenAPI and Swagger UI worked. |
+| `prod` profile, schema created by the `dev` run | Started in 7.1 s. The schema was unchanged and the existing data was readable. |
+| `prod` profile, messaging on, no broker reachable | Started in 47.6 s. Synchronous queries worked. A submitted job failed after about 10 s ("The service is busy"). |
+
+- **Shutdown:** the three runs that started stopped cleanly on Ctrl+C. The web server and the database pool were closed, and a query in progress finished first.
+- **Health:** the application has no Spring Boot Actuator. `GET /api/v1/metadata/health`, which needs a login and reads the database, returned `UP`.
+- **Checks:** 65 of 66 passed. The failed check expected no unexpected ERROR in the log. Its cause is the follow-up below.
+
+**Follow-up, not blocking: an unknown URL returns 500 instead of 404.** `GlobalExceptionHandler` has no case for `NoResourceFoundException`, so its general handler answers 500 and logs an ERROR. The handler is identical in M0, so the issue predates M2 (INFERRED: it was not reproduced on 3.2.4).
+
+**Limits of AC-3:**
+- **The 24 skipped tests** are `JdbcDateTimePostgresContractTest`, which needs a local PostgreSQL password. They do not run in CI either. They last passed locally on the final M2 code (see *Automated test evidence*).
+- **Not tested:** the real schemas (G1), a real Gemini call or Gemini timeouts (G5), the Angular UI (G6), and the jar on Linux. The model was a local stub.
+- **Timings are single measurements on one laptop.**
 
 ### Kafka findings
 
@@ -211,21 +241,21 @@ Limits that remain:
 | Gate | What is unverified | Needs |
 |---|---|---|
 | G1 | Hibernate 7 against the **real** development and production schemas. Prod uses `ddl-auto: validate` and dev uses `update`. E6 passed on a disposable copy of the 3.2.4 schema only. | A read-only comparison with the real schema: approval |
-| G3 (AC-3) | The packaged jar. CI runs `mvn test` only, so it does not build one. | A package build and start |
-| G4 (E9, AC-3) | CI on Boot 4.2.1 | A push: approval |
 | G5 | Gemini timeouts through the migrated `RestTemplateBuilder`. One real call succeeded in the platform spike with an identical `GeminiClient`; no timeout was tested. | An external call or a slow stub: approval |
 | G6 | Angular UI against 4.2.1 (dev proxy, OpenAPI 3.1 document) | Manual run |
 | G7 | C-G (TRACE 400 → 401). By decision D4 it is handled separately from M2. | A separate task |
 | G8 | The JOB-1 fix together with M2. The fix is on a separate branch based on Boot 3.2.4 and has not been run on 4.2.1. | Integration of both branches and a test run: approval |
 
 **When each gate is required:**
-- **Before merge:** AC-3 (G3 and G4) and the JOB-1 + M2 integration (G8).
+- **Before merge:** the JOB-1 + M2 integration (G8).
 - **Before deployment:** G1, compatibility with the real schemas.
 - **Follow-up validation before production readiness:** G5 (Gemini timeouts) and G6 (Angular compatibility). They are not conditions for M2 acceptance.
 - **Separate from M2:** G7.
 
-**Closed:** G2, RabbitMQ and Kafka together on 4.2.1 (ADR-001 condition A-C1), passed in AC-2 on 2026-12-29.
+**Closed on 2026-12-29:**
+- G2, RabbitMQ and Kafka together on 4.2.1 (ADR-001 condition A-C1): passed in AC-2.
+- G3, the packaged jar, and G4 (E9), CI on Boot 4.2.1: passed in AC-3.
 
-**Carried over from M0, unchanged by M2:** JOB-1..JOB-4 and SEC-1/SEC-2 (see `phase-3-m0.md`).
+**Carried over from M0, unchanged by M2:** JOB-1..JOB-4 and SEC-1/SEC-2 (see `phase-3-m0.md`). The security issues SEC-1 and SEC-2 remain open; nothing in AC-2 or AC-3 addresses them.
 
 **README files** still describe Spring Boot 3.2.4. They describe the production baseline and are updated only when a migration is approved for merge.

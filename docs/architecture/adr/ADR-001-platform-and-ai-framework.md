@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Part A (platform): APPROVED for M2 development and validation only** (owner, 2026-12-25). Implementation and isolated validation are complete, including RabbitMQ and Kafka together (AC-2). Formal acceptance is pending: AC-3 and the JOB-1 + M2 integration are required before merge (see *Part A status update*). **Not approved for merge or production deployment.**<br>**Part B (Spring AI): PROPOSED**, for project-owner review, and out of scope for M2. Its classifications below take effect only when Part B is accepted. Rows marked *owner decision* restate decisions already made on 2026-12-19. |
+| Status | **Part A (platform): APPROVED for M2 development and validation only** (owner, 2026-12-25). Implementation and isolated validation are complete, including RabbitMQ and Kafka together (AC-2) and the packaged jar and CI (AC-3, closed). Formal acceptance is pending: the JOB-1 + M2 integration is required before merge (see *Part A status update*). **Not approved for merge or production deployment.**<br>**Part B (Spring AI): PROPOSED**, for project-owner review, and out of scope for M2. Its classifications below take effect only when Part B is accepted. Rows marked *owner decision* restate decisions already made on 2026-12-19. |
 | Date | 2026-12-19; Part A status updated 2026-12-29 |
 | Milestone | Phase 3 / M1, spike S1 (plan `PHASE3-PLAN-FINAL.md` §6.2: "Recorded as ADR-001") |
 | Part A: platform | **Spring Boot 4.2.1** (from 3.2.4) |
@@ -87,7 +87,7 @@ A full copy of the backend (`baseline/`, 165 files, checksummed) was migrated in
 
 The rest of this ADR is kept as written on 2026-12-19. For Part A, this section replaces its older BLOCKED, DEFERRED and NOT VERIFIED statuses for the items listed here.
 
-- **Implementation:** complete on branch `feature/phase3-m2-platform-migration`, local commit `2390c0a`. It is not pushed, merged or deployed. The production baseline remains Boot 3.2.4.
+- **Implementation:** complete on branch `feature/phase3-m2-platform-migration`, commit `2390c0a`. The branch was pushed to GitHub on 2026-12-29. It is not merged or deployed. The production baseline remains Boot 3.2.4.
 - **Tests:** 188 passed, 0 failed, 0 skipped.
 - **Isolated validation:** E6 (Hibernate 7.4.18 on a disposable 6.4.4 schema, PostgreSQL 17.10), E7 (real RabbitMQ), E8 (real Kafka) and AC-2 (both brokers together). Details and limits are in `docs/architecture/phase-3-m2.md` on that branch.
 - **AC-2, passed on 2026-12-29:** RabbitMQ 3.13.7 and Kafka 3.8.0 ran together with `messaging.enabled=true` and Kafka on by the application's default.
@@ -96,6 +96,13 @@ The rest of this ADR is kept as written on 2026-12-19. For Part A, this section 
   - **Recovery:** the application recovered from a RabbitMQ restart, a Kafka stop (54 s) and a Kafka kill (45 s) without being restarted, and no accepted job or event was lost.
   - **Takeover:** 4.2.1 took over the Kafka consumer group from 3.2.4 without replaying events.
   - **Limits:** JOB-1 was not triggered and remains unfixed in M2. On both versions, jobs submitted while RabbitMQ is unavailable fail immediately, and events that wait longer than 120 s in a Kafka outage are lost. A RabbitMQ crash, clusters, TLS and the packaged jar were not tested. Timings were single laptop measurements.
+- **AC-3, closed on 2026-12-29:** the packaged jar and CI, both on commit `74dd758f0b33b0e2868289b8aacf6b4e0a2cbe70`. This is separate from AC-2: AC-2 tested real brokers from compiled classes, and AC-3 tested the packaged jar without brokers.
+  - **CI:** the test suite passed on GitHub (run 52448993869).
+  - **Build:** 188 tests, 0 failures, 24 skipped. The jar is 110 MB and contains Spring Boot 4.2.1.
+  - **Runtime:** on a new PostgreSQL 17.10 database, `prod` refused the empty database, `dev` created the schema, and `prod` then validated it without changing it. The application stopped cleanly.
+  - **Limits:** the 24 skipped tests are the PostgreSQL contract tests, which need a local database and last passed locally. The jar was not run against real brokers, the real schemas or a real model.
+  - **Follow-up, not blocking:** an unknown URL returns 500 instead of 404. The handler is identical in M0, so this predates M2 (inferred).
+  - **Evidence:** `spikes/m2-implementation/evidence/ac3-packaged-jar/00-INDEX.md` (outside the repository).
 - **Regression found and fixed:** KAFKA-1 (events lost during short outages) needed the same `none` setting on the producer.
 
 | # | Status | Basis |
@@ -108,10 +115,9 @@ The rest of this ADR is kept as written on 2026-12-19. For Part A, this section 
 | A-C6 | **IN FORCE** | `querypilot_s1` is kept. |
 
 **Required before merge:**
-- AC-3: a build and start of the packaged jar, and a CI run on Boot 4.2.1;
 - the JOB-1 fix integrated with M2 and tested on Boot 4.2.1.
 
-Production deployment is a separate decision. **Required before deployment:** compatibility with the real schemas (gate G1 in `docs/architecture/phase-3-m2.md`). Gemini timeout behaviour (G5) and Angular compatibility (G6) are follow-up validation before production readiness, not conditions for M2 acceptance.
+Production deployment is a separate decision. **Required before deployment:** compatibility with the real schemas (gate G1 in `docs/architecture/phase-3-m2.md`). Gemini timeout behaviour (G5) and Angular compatibility (G6) are follow-up validation before production readiness, not conditions for M2 acceptance. The security issues SEC-1 and SEC-2 also remain open. Closing AC-3 does not make M2 production-ready.
 
 ## Part B: AI framework (Spring AI 2.1.1)
 
