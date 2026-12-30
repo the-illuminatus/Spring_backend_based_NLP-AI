@@ -11,10 +11,10 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -25,7 +25,8 @@ class KnowledgeRetrieverTest {
 
     private final KnowledgeCorpus corpus = new KnowledgeCorpus();
     private final RecordedEmbeddings embeddings = new RecordedEmbeddings();
-    private final KnowledgeRetriever retriever = new KnowledgeRetriever(corpus, embeddings);
+    private final KnowledgeIndex index = new InMemoryKnowledgeIndex(corpus, embeddings);
+    private final KnowledgeRetriever retriever = new KnowledgeRetriever(index, embeddings);
 
     static Stream<Arguments> questions() {
         return RetrievalQuestions.EXPECTED_RULE.entrySet().stream().map(e -> Arguments.of(e.getKey(), e.getValue()));
@@ -52,8 +53,10 @@ class KnowledgeRetrieverTest {
     void leavesOutAnExampleAboutOtherTables() {
         String question = "Number of requests that ended in an error last month";
         // The best-scoring chunk for this question is an example about users who never ran a query.
-        assertThat(retriever.score(question).get(0).chunk().id())
-                .isEqualTo("example-users-without-queries");
+        float[] vector = embeddings.embedQuery(question);
+        RetrievedChunk example = index.nearest(vector, KnowledgeType.SQL_EXAMPLE, 1).get(0);
+        assertThat(example.chunk().id()).isEqualTo("example-users-without-queries");
+        assertThat(example.score()).isGreaterThan(index.nearest(vector, KnowledgeType.RULE, 1).get(0).score());
 
         assertThat(ids(retriever.retrieve(question), KnowledgeType.SQL_EXAMPLE)).isEmpty();
     }
@@ -78,9 +81,10 @@ class KnowledgeRetrieverTest {
         when(client.embedDocuments(anyList())).thenThrow(new LLMException("down"))
                 .thenReturn(embeddings.embedDocuments(corpus.chunks()));
         when(client.embedQuery(any())).thenReturn(embeddings.embedQuery(RetrievalQuestions.FAILED_QUERIES));
-        KnowledgeRetriever flaky = new KnowledgeRetriever(corpus, client);
+        KnowledgeRetriever flaky = new KnowledgeRetriever(new InMemoryKnowledgeIndex(corpus, client), client);
 
         assertThatThrownBy(() -> flaky.retrieve("q")).isInstanceOf(LLMException.class).hasMessage("down");
+        verify(client, never()).embedQuery(any()); // the corpus comes first: no wasted call for the question
         assertThat(flaky.retrieve("q")).isNotEmpty();
         verify(client, times(2)).embedDocuments(anyList());
     }
@@ -89,15 +93,10 @@ class KnowledgeRetrieverTest {
     void emptyCorpusGivesNoKnowledgeAndNoCalls() {
         GeminiEmbeddingClient client = mock(GeminiEmbeddingClient.class);
 
-        assertThat(new KnowledgeRetriever(new KnowledgeCorpus(List.of()), client).retrieve("q")).isEmpty();
-        verifyNoInteractions(client);
-    }
+        KnowledgeIndex empty = new InMemoryKnowledgeIndex(new KnowledgeCorpus(List.of()), client);
 
-    @Test
-    void cosineIgnoresLength() {
-        assertThat(KnowledgeRetriever.cosine(new float[]{1, 0}, new float[]{5, 0})).isCloseTo(1, within(1e-9));
-        assertThat(KnowledgeRetriever.cosine(new float[]{1, 0}, new float[]{0, 2})).isCloseTo(0, within(1e-9));
-        assertThat(KnowledgeRetriever.cosine(new float[]{1, 1}, new float[]{-1, -1})).isCloseTo(-1, within(1e-9));
+        assertThat(new KnowledgeRetriever(empty, client).retrieve("q")).isEmpty();
+        verifyNoInteractions(client);
     }
 
     private static List<String> ids(List<RetrievedChunk> retrieved, KnowledgeType type) {
