@@ -39,6 +39,8 @@ passing, manual acceptance partially complete — see
   and the other worker's later successful result is discarded, although a
   `SUCCESS` query-history entry was saved. See `phase-2.md`, *Failure handling
   (RabbitMQ)*.
+  **Later change:** this describes M0. M2 no longer behaves this way when a
+  job is still running (JOB-1 fix, merged on 2026-12-31).
 - Query history is still recorded only for successful executions.
 - Kafka event publication is still best-effort (logged and swallowed).
 
@@ -188,6 +190,11 @@ particular **not production deployment approval**.
 ### Known issues (tracked separately; not fixed in M0)
 
 All four were already in the Phase 2 code and are kept unchanged by M0.
+
+**Update, 2026-12-31:** JOB-1 is fixed in M2 (commit `65703a0`, merged into
+`feature/phase3-m2-platform-migration` through PR #24, merge commit `adcbe82`).
+The M0 branch does not contain the fix, and M2 is not merged into `main`. The
+table below describes M0. JOB-2 to JOB-4 were not reassessed after the fix.
 
 | ID | Severity | Issue | Location |
 |---|---|---|---|

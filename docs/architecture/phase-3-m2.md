@@ -1,9 +1,9 @@
 # Phase 3 — M2: Spring Boot 3.2.4 → 4.2.1 platform migration
 
-**Status:** Implemented and validated in isolation, including real RabbitMQ and Kafka brokers, separately (E7, E8) and together (AC-2). AC-3 (packaged jar and CI) is closed. The integration with the JOB-1 fix (gate G8) was validated and accepted on 2026-12-29 (see *JOB-1 + M2 integration validation*). Merge and deployment are separate decisions and are not approved. ADR-001 Part A was approved on 2026-12-25 for M2 development and validation only.
+**Status:** Implemented and validated in isolation, including real RabbitMQ and Kafka brokers, separately (E7, E8) and together (AC-2). AC-3 (packaged jar and CI) is closed. The integration with the JOB-1 fix (gate G8) was validated and accepted on 2026-12-29 (see *JOB-1 + M2 integration validation*). It was merged into the M2 branch on 2026-12-31 through [PR #24](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/pull/24) (merge commit `adcbe82217a28f8afcd435ca5a0765a7acb69200`). M2 is not merged into `main`. Merging into `main` and deployment are separate decisions and are not approved. ADR-001 Part A was approved on 2026-12-25 for M2 development and validation only.
 - **Branch:** `feature/phase3-m2-platform-migration`, created from the M0 commit `41a66491bfeeffbc2d1b18ba862625b9997b8ed4`.
-- **Integration branch:** `integration/job1-m2-boot421`, merge commit `ac45f3819eea201f65d1dd9808a25a8e8632655d` (M2 `eb145ef` + JOB-1 `65703a0`). GitHub CI passed (see *JOB-1 + M2 integration validation*). Not approved for merge or deployment.
-- **Production baseline:** Spring Boot 3.2.4. It is **not** replaced. This branch is not approved for merge or deployment.
+- **Integration branch:** `integration/job1-m2-boot421`, merge commit `ac45f3819eea201f65d1dd9808a25a8e8632655d` (M2 `eb145ef` + JOB-1 `65703a0`). GitHub CI passed (see *JOB-1 + M2 integration validation*). Merged into M2 on 2026-12-31. Not approved for deployment.
+- **Production baseline:** Spring Boot 3.2.4. It is **not** replaced. This branch is not approved for merge into `main` or for deployment.
 - **Spring AI (ADR-001 Part B):** not part of M2.
 
 The migration is **not production-ready**. Completed validation and the open gates are listed at the end of this document.
@@ -140,7 +140,7 @@ These runs used disposable databases and local single-node brokers. The evidence
 | Item | Verified | Not verified |
 |---|---|---|
 | **E6** PostgreSQL / Hibernate: **PASS** | Against a schema created by Hibernate 6.4.4 on PostgreSQL 17.10, Hibernate 7.4.18 started with `validate` and with `update`. It executed no DDL and the schema was unchanged. Inserts and reads worked on all four tables with the existing `bigserial` IDs. | The real development and production schemas, which may have drifted; other PostgreSQL versions (Compose uses 16); real data volumes. |
-| **E7** RabbitMQ 3.13.7: **PASS** | Queue declaration, publishing, manual acks, one requeue then dead-lettering, duplicates of finished jobs, malformed messages, and recovery from a closed connection. Messages passed between 3.2.4 and 4.2.1 in both directions. | TLS, a cluster, other broker versions. A broker restart was not tested in E7; AC-2 covers a graceful one. |
+| **E7** RabbitMQ 3.13.7: **PASS** | Queue declaration, publishing, manual acks, one requeue then dead-lettering, duplicates of finished jobs, malformed messages, and recovery from a closed connection. Messages passed between 3.2.4 and 4.2.1 in both directions (message format only; this does not allow both versions to consume the queue together, see *E2*). | TLS, a cluster, other broker versions. A broker restart was not tested in E7; AC-2 covers a graceful one. |
 | **E8** Kafka 3.8.0 (KRaft): **PASS after the KAFKA-1 fix** | Topic creation, publishing, consuming, outage and recovery. Events passed between 3.2.4 and 4.2.1 in both directions. The admin setting `none` works with the broker up and down. Consumer-group takeover from 4.2.1 to 3.2.4. | Consumer-group takeover from 3.2.4 to 4.2.1 (covered later by AC-2), several brokers or partitions, TLS/SASL, other broker versions, a full producer buffer, a producer idle for over 5 minutes before an outage. |
 
 **Limits shared by E7 and E8:**
@@ -148,7 +148,7 @@ These runs used disposable databases and local single-node brokers. The evidence
 - The E8 application ran from compiled classes, not from the packaged jar.
 
 **Other E7 findings:**
-- JOB-1 (a duplicate delivery can fail a running job) was reproduced on **both** 3.2.4 and 4.2.1 with two consumers. It is a pre-existing defect. Its fix is on a separate branch and is not part of M2.
+- JOB-1 (a duplicate delivery can fail a running job) was reproduced on **both** 3.2.4 and 4.2.1 with two consumers. It is a pre-existing defect. The M2 version tested in E7 did not contain the fix. M2 contains it since 2026-12-31 (commit `65703a0`, PR #24).
 - `Jackson2JsonMessageConverter` in Spring AMQP 4.2.1 no longer trusts all packages when it decodes from the `__TypeId__` header alone. The application's listener passes the target type, so it is not affected.
 
 ### AC-2: RabbitMQ and Kafka together (PASS, 2026-12-29)
@@ -175,7 +175,7 @@ The full application ran at commit `c44459f` with real RabbitMQ 3.13.7 and Kafka
 **Consumer-group takeover from 3.2.4 to 4.2.1** (`prod` run): M2 continued from the offset committed by 3.2.4. It consumed the one waiting event and replayed nothing.
 
 **Limits of AC-2:**
-- **JOB-1 was not triggered** and remains unfixed in M2. The job in flight finished before RabbitMQ returned, so its redelivery was ignored as a duplicate of a finished job.
+- **JOB-1 was not triggered.** The M2 version tested in AC-2 did not contain the fix; M2 contains it since 2026-12-31 (PR #24). The job in flight finished before RabbitMQ returned, so its redelivery was ignored as a duplicate of a finished job.
 - **Jobs submitted while RabbitMQ is unavailable fail immediately** ("The service is busy"). They are not queued. Both versions behave this way.
 - **Kafka outages longer than 120 s** were not repeated. They remain a known limitation on both versions (see *Kafka findings*).
 - **The packaged jar was not used.** The application ran from compiled classes. AC-3 tested the jar later, but without brokers.
@@ -246,6 +246,8 @@ All stages tested commit `ac45f3819eea201f65d1dd9808a25a8e8632655d`. They were l
 
 **GitHub CI: passed, separately from these stages.** Workflow `backend-ci`, [run 52492600022](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52492600022), was started by the push of commit `adaa149b7d7de243bc99b2bad6b513f866d764a3`. Its only job, `test`, ran `mvn test` successfully. It used H2 and mocked brokers, so it did not repeat the PostgreSQL, RabbitMQ, Kafka or packaged-jar validation. The integration test counts (219 run, 195 passed, 24 skipped) come from the local run; the CI log was not checked for counts.
 
+**After the merge into M2:** the same workflow passed on the merge commit `adcbe82` ([run 52906407192](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52906407192)). The merge commit has exactly the same files as the last integration commit `facaa7d`. The local server stages were not repeated.
+
 **Merge:** two text conflicts were resolved, in the imports of `QueryJobMessagingConfig` and the class comment of `QueryJobProcessor`. One M2 test expectation was changed: when a result cannot be serialised, the job now becomes `FAILED` instead of staying `RUNNING`, as JOB-1 intends (`HistoricalJobResultCompatibilityTest`).
 
 ### Stage 1: PostgreSQL 17.10 (PASS)
@@ -312,6 +314,26 @@ The first run **stopped at 60 of 61 checks**. The failed check allowed at least 
 - **Evidence:** in Stage 2A, a job without a live worker was simulated while the recheck queue was missing. It was still `RUNNING` 20 s later. That it stays so indefinitely follows from the code; it was not observed over a longer time.
 - **Classification:** an operational recovery limitation. A message in `query.process.dlq` whose job is still `RUNNING` is the sign to look for.
 - **Possible solution:** a future stale-job recovery mechanism.
+- **Related:** a database outage can have the same effect (see *E1* below).
+
+### Risks recorded after the merge
+
+Recorded on 2026-12-31. Both come from **reading the code**. Neither has been tested, and neither is fixed.
+
+**E1. A database outage can leave a job `RUNNING` (outstanding engineering risk).**
+- **Cause:** if the database is unavailable while a job is claimed or while its result is saved, the job state cannot be updated.
+- **If the original worker died:** RabbitMQ redelivers its message. If the claim then fails because the database is down, the message is dead-lettered, because it is already a redelivery.
+- **If the original worker is alive:** it finishes the work but can save neither the result nor `FAILED`. Its message is requeued once. If the database is still down at the redelivery, the message is dead-lettered. If the message was already a redelivery, it is dead-lettered at once.
+- **Why the job is not marked `FAILED`:** before dead-lettering, the consumer calls `QueryJobProcessor.failQuietly`. This method deliberately leaves `RUNNING` jobs unchanged, because another worker may hold them. The job therefore stays `RUNNING` even if the database is back by then.
+- **Effect:** no message is left to trigger a recheck, so the job can stay `RUNNING` indefinitely. As in follow-up 2, the sign to look for is a message in `query.process.dlq` whose job is still `RUNNING`.
+- **Status:** open. There is no automatic recovery.
+
+**E2. Old and new versions must not consume the same RabbitMQ queue at the same time (operational restriction).**
+- **Old version:** any build without the JOB-1 fix (`65703a0`). This includes Phase 2, M0, and M2 before `adcbe82`.
+- **What can happen:** an old instance receives a message for a job that another worker is running, for example a redelivery or a message returning from `query.process.recheck`. It cannot claim the job, treats this as an error and requeues the message once. If an old instance also receives the redelivery, it marks the job `FAILED` without checking whether another worker is running it. The other worker's later result is then lost.
+- **Deployment:** stop **all** old instances before starting the first new one. Do not use a rolling deployment.
+- **Rollback:** the same rule applies in reverse. Stop all new instances before starting an old one.
+- **Status:** this is a precaution, not a tested deployment procedure. The exchange of messages between versions in E7 tested the message format only.
 
 ### Evidence
 
@@ -338,6 +360,8 @@ The evidence is outside the repository, in `spikes/job1-m2-integration/`. Start 
 | Unknown URL returns 500 instead of 404 | See AC-3. |
 | JOB-2 to JOB-4 | Recorded in `phase-3-m0.md`. They were not reassessed after the JOB-1 fix. |
 | Integration follow-ups 1 and 2, and the scenarios not tested in Stage 2B | See above. |
+| E1 | A database outage can leave a job `RUNNING`. Not fixed and not tested. |
+| E2 | Old and new versions must not run on the same queue. The stop-then-start procedure has not been tested. |
 
 ## Open gates (not verified; the migration is not production-ready)
 
@@ -349,8 +373,9 @@ The evidence is outside the repository, in `spikes/job1-m2-integration/`. Start 
 | G7 | C-G (TRACE 400 → 401). By decision D4 it is handled separately from M2. | A separate task |
 
 **When each gate is required:**
-- **Before merge:** no validation gate is open; GitHub CI passed on the integration branch. The merge itself still needs approval.
-- **Before deployment:** G1, compatibility with the real schemas.
+- **Before the merge into M2:** no validation gate was open. The merge was done on 2026-12-31 (PR #24).
+- **Merge into `main`:** a separate decision, not approved.
+- **Before deployment:** G1, compatibility with the real schemas. The deployment must also follow the restriction in *E2*.
 - **Follow-up validation before production readiness:** G5 (Gemini timeouts) and G6 (Angular compatibility). They are not conditions for M2 acceptance.
 - **Separate from M2:** G7.
 
@@ -359,6 +384,6 @@ The evidence is outside the repository, in `spikes/job1-m2-integration/`. Start 
 - G3, the packaged jar, and G4 (E9), CI on Boot 4.2.1: passed in AC-3.
 - G8, the JOB-1 fix together with M2: passed in the integration validation.
 
-**Carried over from M0:** JOB-1..JOB-4 and SEC-1/SEC-2 (see `phase-3-m0.md`). JOB-1 is fixed on the integration branch. The security issues SEC-1 and SEC-2 remain open; nothing in AC-2, AC-3 or the integration validation addresses them.
+**Carried over from M0:** JOB-1..JOB-4 and SEC-1/SEC-2 (see `phase-3-m0.md`). JOB-1 is fixed in M2 since 2026-12-31 (PR #24). The security issues SEC-1 and SEC-2 remain open; nothing in AC-2, AC-3 or the integration validation addresses them.
 
-**README files:** the main README records the integration and its test results. Its other sections, and the backend README, still describe the Spring Boot 3.2.4 production baseline. They are updated only when a migration is approved for merge.
+**README files:** the main README records the integration and its test results. Its other sections, and the backend README, still describe the Spring Boot 3.2.4 production baseline. `main` still runs that baseline, because M2 is not merged into `main`.

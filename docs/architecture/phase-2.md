@@ -106,8 +106,10 @@ connection factory and makes no connection attempt** (verified by
 | Pipeline business failure (bad SQL, LLM error, execution error) | `FAILED` with a safe, curated message | **acked** (state persisted; retrying would not help) |
 | Unexpected pipeline error | `FAILED` with a generic message (no leak) | **acked** |
 | Infrastructure failure before the job is claimed, first attempt | stays `PENDING` | `basicNack(requeue=true)` — one redelivery, which re-attempts the work |
-| Infrastructure failure before the job is claimed, redelivered | `FAILED` (best effort) | `basicNack(requeue=false)` → dead-lettered to `query.process.dlq` |
+| Infrastructure failure while claiming, redelivered, job still `PENDING` | `FAILED` (best effort) | `basicNack(requeue=false)` → dead-lettered to `query.process.dlq` |
+| Infrastructure failure while claiming, redelivered, job already `RUNNING` (E1) | unchanged: the job can **stay `RUNNING`** (see *Not solved yet*) | `basicNack(requeue=false)` → dead-lettered to `query.process.dlq` |
 | Infrastructure failure after this worker claimed the job (e.g. `COMPLETED` can't persist) | `FAILED`, set by the worker holding the claim | dead-lettered at once — a claimed job is never run again |
+| The same, but the database is also unavailable for setting `FAILED` (E1) | stays `RUNNING` for now | requeued once; a message that was already redelivered is dead-lettered. If the redelivery can read the database, the recheck below applies |
 | Job `RUNNING` under **another** worker's claim (JOB-1) | unchanged | parked in `query.process.recheck`, then **acked**; looked at again after `recheck-delay-ms` |
 | Job still `RUNNING` after `max-rechecks` (worker presumed crashed) | `FAILED` | dead-lettered |
 | Job `RUNNING` under another worker's claim, but the message cannot be parked (for example, the recheck queue is missing) | unchanged: a live worker still finishes the job; if the worker is dead, the job **stays `RUNNING`** (see *Not solved yet*) | requeued once, then dead-lettered |
@@ -130,7 +132,11 @@ overwrite a terminal state. Consequences:
 - The period must be longer than the longest legitimate job. A worker that is
   slower than that loses its result: the job stays `FAILED`.
 - Before JOB-1 the second delivery marked the running job `FAILED` and the
-  first worker's result was lost.
+  first worker's result was lost. Application versions without this fix still
+  do that, so they must not consume `query.process` at the same time as versions
+  with it. Stop all old instances before starting new ones, and do the same in
+  reverse for a rollback. This is an operational restriction from reading the
+  code, not a tested procedure (E2 in [`phase-3-m2.md`](phase-3-m2.md#risks-recorded-after-the-merge)).
 
 Since M0 the `PENDING → RUNNING` transition is one conditional database
 `UPDATE` (`QueryJobRepository.claimPending`), so of any number of concurrent
@@ -273,6 +279,13 @@ All local, open-source, zero-cost.
   so it can stay `RUNNING` indefinitely. This is an operational recovery
   limitation: an operator has to find and resolve such a job. A future stale-job
   recovery mechanism may address it.
+- Stale `RUNNING` jobs after a database outage (E1) — if the database is
+  unavailable while a job is claimed or its result is saved, the job state
+  cannot be updated. A redelivered message can then be dead-lettered while the
+  job stays `RUNNING`, even if the original worker is still alive:
+  `failQuietly` deliberately leaves `RUNNING` jobs unchanged. Found by reading
+  the code, not tested. Details are in
+  [`phase-3-m2.md`](phase-3-m2.md#risks-recorded-after-the-merge).
 - Result-size limits — a completed job stores its full result as JSON.
 - Transactional outbox / publisher confirms — a RabbitMQ publish that fails
   after the job is persisted marks the job `FAILED`; a publish silently lost by

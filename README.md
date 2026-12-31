@@ -13,7 +13,7 @@ QueryPilot turns natural-language questions into SQL: a Spring Boot backend grou
 
 > `main` = stable V1 baseline · `feature/phase2-event-driven-nl2sql` = Phase 2 implementation (not merged into `main`).
 >
-> This branch (`integration/job1-m2-boot421`) runs on **Spring Boot 4.2.1**. Other parts of this README still describe the Spring Boot 3.2.4 baseline. See [JOB-1 + M2 integration](#job-1--m2-integration-validation).
+> This branch (`feature/phase3-m2-platform-migration`) runs on **Spring Boot 4.2.1**. Other parts of this README still describe the Spring Boot 3.2.4 baseline. See [JOB-1 + M2 integration](#job-1--m2-integration-validation).
 
 ---
 
@@ -517,7 +517,7 @@ mvn -B -ntp clean test
 
 The 24 skipped tests are all in `JdbcDateTimePostgresContractTest`. They need PostgreSQL credentials (`QP_PROBE_PG_PASSWORD`) and are skipped without them, in CI too. They were run separately against an isolated PostgreSQL database, and all 24 passed (see [Stage 1](#job-1--m2-integration-validation)).
 
-CI runs the same test suite (`mvn test`, without `clean`) — [`.github/workflows/backend-ci.yml`](.github/workflows/backend-ci.yml) on pushes and pull requests that touch `backend/`. It passed on the integration branch at commit `adaa149` ([run 52492600022](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52492600022)). The counts above come from the local run, not from the CI log.
+CI runs the same test suite (`mvn test`, without `clean`) — [`.github/workflows/backend-ci.yml`](.github/workflows/backend-ci.yml) on pushes and pull requests that touch `backend/`. It passed on the integration branch at commit `adaa149` ([run 52492600022](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52492600022)), and again after the merge into M2 at commit `adcbe82` ([run 52906407192](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52906407192)). The counts above come from the local run, not from the CI log.
 
 ### Automated tests
 
@@ -545,13 +545,15 @@ A separate manual run against **real local PostgreSQL + RabbitMQ + Kafka** (see 
 
 ### JOB-1 + M2 integration validation
 
-Branch `integration/job1-m2-boot421` combines the JOB-1 duplicate-delivery fix with the M2 migration to Spring Boot 4.2.1. The project owner accepted its validation on 2026-12-29. The branch is **not merged, not deployed and not production-ready**.
+Branch `integration/job1-m2-boot421` combines the JOB-1 duplicate-delivery fix with the M2 migration to Spring Boot 4.2.1. The project owner accepted its validation on 2026-12-29. It was merged into the M2 branch (`feature/phase3-m2-platform-migration`) on 2026-12-31 through [PR #24](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/pull/24), merge commit `adcbe82`. M2 is **not merged into `main`, not deployed and not production-ready**.
 
 | Step | Status |
 |---|---|
 | Local integration validation | Passed |
-| GitHub CI on this branch (`backend-ci`, `mvn test`) | Passed at commit `adaa149` ([run 52492600022](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52492600022)) |
-| Merge into M2 or `main` | Not approved |
+| GitHub CI on the integration branch (`backend-ci`, `mvn test`) | Passed at commit `adaa149` ([run 52492600022](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52492600022)) |
+| Merge into M2 | Done on 2026-12-31 ([PR #24](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/pull/24), `adcbe82`) |
+| GitHub CI on M2 after the merge | Passed at commit `adcbe82` ([run 52906407192](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52906407192)) |
+| Merge into `main` | Not approved |
 | Production deployment | Not approved |
 
 CI did not perform any of the runs below. They were local runs on commit `ac45f38`, with isolated databases and brokers and a stub in place of the AI model. Stages 2A and 2B used the packaged JAR, running as two application instances.
@@ -620,6 +622,8 @@ A real local smoke test was run during Phase 2 with `QUERYPILOT_MESSAGING_ENABLE
 - Kafka events of one job can be stored **out of order**: `QUERY_REQUESTED` may come after `QUERY_STARTED` or `QUERY_COMPLETED`, because different application instances publish them. Kafka preserves record order within a partition, but independent producers do not have a coordinated global ordering guarantee. Events from different application instances can therefore arrive at the broker in an order different from their logical lifecycle order. Consumers must not assume lifecycle order.
 - RabbitMQ retry is a **single redelivery**; the DLQ is **passive** (no automatic reprocessing or alerting). A job left `RUNNING` by a crashed worker is marked `FAILED` after the recheck period (about 10 minutes), not resumed.
 - If a worker dies **and** the queue `query.process.recheck` is unavailable, the message goes to the DLQ but the job can stay `RUNNING` indefinitely. There is no automatic recovery for this yet.
+- A **database outage** while a job is claimed or its result is saved can have the same effect, even if the original worker is still alive: the message goes to the DLQ and the job stays `RUNNING`. Found by reading the code, not tested. See [E1](docs/architecture/phase-3-m2.md#risks-recorded-after-the-merge).
+- **Do not run application versions with and without the JOB-1 fix on the same RabbitMQ queue.** Stop all old instances before starting new ones, and do the same in a rollback. See [E2](docs/architecture/phase-3-m2.md#risks-recorded-after-the-merge).
 - No RabbitMQ publisher confirms — a publish lost after the job is saved leaves the job `PENDING`.
 - In-process jobs are not recovered after a restart (a recovery sweeper is planned for Phase 3 / M6).
 - With the Kafka switch on and Kafka down, startup takes about 49 s (pre-existing topic-creation timeout).
@@ -628,7 +632,7 @@ A real local smoke test was run during Phase 2 with `QUERYPILOT_MESSAGING_ENABLE
 - The lifecycle projection is in-memory (bounded, LRU) and is lost on restart; it has no read endpoint.
 - The live `COMPLETED` path over **RabbitMQ** was verified with a real broker and a stub model, not with a real Gemini call; the in-process `COMPLETED` path was verified live in Phase 3 / M0 (see [`docs/architecture/phase-3-m0.md`](docs/architecture/phase-3-m0.md)).
 
-Most of these are scoping choices for a local, single-service demo. The two about event order and jobs left `RUNNING` are recorded follow-ups.
+Most of these are scoping choices for a local, single-service demo. The ones about event order and jobs left `RUNNING` are recorded follow-ups, and the one about mixed versions is an operational restriction.
 
 ### Not production-ready
 
@@ -695,7 +699,7 @@ Spring_backend_based_NLP-AI/
 
 **Phase 3 / M0 (branch `feature/phase3-m0-stabilisation`)** — stabilisation of the Phase 2 path: explicit job-owner propagation (fixes `FAILED` RabbitMQ jobs), atomic job claim and duplicate-delivery handling, a separate Kafka switch, bounded Kafka blocking, RabbitMQ prefetch/concurrency limits, Kafka behind a Compose profile, and backend CI. 78 automated tests pass; in-process `COMPLETED` verified live; RabbitMQ / Kafka scenarios and Compose validation are outstanding (Docker not available) — see [`docs/architecture/phase-3-m0.md`](docs/architecture/phase-3-m0.md).
 
-**Phase 3 / JOB-1 + M2 integration (branch `integration/job1-m2-boot421`)** — the JOB-1 duplicate-delivery fix together with the migration to Spring Boot 4.2.1. Validation accepted on 2026-12-29: 195 tests passed, 0 failed, 24 skipped, plus local runs with real PostgreSQL, RabbitMQ and Kafka (see [validation](#job-1--m2-integration-validation)). Not production-ready.
+**Phase 3 / M2 with the JOB-1 fix (branch `feature/phase3-m2-platform-migration`)** — the JOB-1 duplicate-delivery fix together with the migration to Spring Boot 4.2.1. Validation accepted on 2026-12-29: 195 tests passed, 0 failed, 24 skipped, plus local runs with real PostgreSQL, RabbitMQ and Kafka (see [validation](#job-1--m2-integration-validation)). Merged into M2 on 2026-12-31 ([PR #24](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/pull/24)). Not merged into `main`, not deployed, not production-ready.
 
 **Phase 2 verification** — 47 automated tests passing; a real local PostgreSQL + RabbitMQ + Kafka smoke test completed (RabbitMQ publish → consume → ack verified; Kafka lifecycle events verified; V1 verified independently; async API verified; `PENDING → RUNNING → FAILED` observed live). A live successful Gemini generation was **not** verified in this environment (no Gemini key) — the `COMPLETED` path is covered by automated tests.
 
@@ -703,8 +707,9 @@ Spring_backend_based_NLP-AI/
 
 - `main` — stable V1 baseline.
 - `feature/phase2-event-driven-nl2sql` — Phase 2 implementation. **Not merged into `main`.**
-- `feature/phase3-m0-stabilisation` — Phase 3 M0 stabilisation, branched from the Phase 2 branch. **Not merged.**
-- `integration/job1-m2-boot421` — JOB-1 fix + M2 migration (Spring Boot 4.2.1). GitHub CI passed. **Not merged.**
+- `feature/phase3-m0-stabilisation` — Phase 3 M0 stabilisation, branched from the Phase 2 branch. Included in M2. **Not merged into `main`.**
+- `feature/phase3-m2-platform-migration` — M2 migration (Spring Boot 4.2.1), including the JOB-1 fix since 2026-12-31. **Not merged into `main`.**
+- `integration/job1-m2-boot421` — used to combine and validate the JOB-1 fix with M2. Merged into M2 on 2026-12-31 ([PR #24](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/pull/24)).
 
 ---
 
