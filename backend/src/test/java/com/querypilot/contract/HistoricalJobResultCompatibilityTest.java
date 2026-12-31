@@ -1,8 +1,10 @@
 package com.querypilot.contract;
 
 import com.querypilot.client.LLMClient;
+import com.querypilot.constant.ApplicationConstants;
 import com.querypilot.dto.request.QueryRequest;
 import com.querypilot.dto.response.QueryExecutionResponse;
+import com.querypilot.query.job.ClaimedJobFailedException;
 import com.querypilot.query.job.QueryJob;
 import com.querypilot.query.job.QueryJobProcessor;
 import com.querypilot.query.job.QueryJobRepository;
@@ -136,12 +138,14 @@ class HistoricalJobResultCompatibilityTest {
     }
 
     /**
-     * Pins PRE-EXISTING behaviour (identical on Path A before the change): a result the writer cannot
-     * serialise surfaces as IllegalStateException("Failed to serialize query result") from process()
-     * and the job is left RUNNING. Swapping the writer must not change this failure path.
+     * A result the writer cannot serialise still fails with the pre-existing
+     * IllegalStateException("Failed to serialize query result"): swapping the writer must not change
+     * that. Since JOB-1 the worker that claimed the job also ends it: the job becomes FAILED with the
+     * safe message (it used to be left RUNNING) and process() throws ClaimedJobFailedException with
+     * the original exception as its cause.
      */
     @Test
-    void unserialisable_result_fails_exactly_as_before() {
+    void unserialisable_result_fails_the_claimed_job_and_keeps_the_original_cause() {
         // A self-referencing value: Jackson 2 fails with "Infinite recursion", Jackson 3 with its
         // nesting-depth constraint. (An empty bean is NOT used: Boot 4's Jackson 3 writes it as {}
         // where Jackson 2 failed; see the report, compatibility notes.)
@@ -156,9 +160,11 @@ class HistoricalJobResultCompatibilityTest {
         QueryJob job = seed(QueryJobStatus.PENDING, null);
         Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(
                 () -> queryJobProcessor.process(job.getJobId(), "q"));
-        assertThat(thrown).isInstanceOf(IllegalStateException.class).hasMessage("Failed to serialize query result");
+        assertThat(thrown).isInstanceOf(ClaimedJobFailedException.class);
+        assertThat(thrown.getCause()).isInstanceOf(IllegalStateException.class).hasMessage("Failed to serialize query result");
         QueryJob after = queryJobRepository.findByJobId(job.getJobId()).orElseThrow();
-        assertThat(after.getStatus()).isEqualTo(QueryJobStatus.RUNNING);
+        assertThat(after.getStatus()).isEqualTo(QueryJobStatus.FAILED);
+        assertThat(after.getErrorMessage()).isEqualTo(ApplicationConstants.QUERY_JOB_PROCESSING_FAILED_MESSAGE);
         assertThat(after.getResultJson()).isNull();
     }
 }

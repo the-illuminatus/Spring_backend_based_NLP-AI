@@ -90,6 +90,7 @@ No DB transaction is held across the LLM call.
 |---|---|
 | queue `query.process` | work queue. Args: `x-dead-letter-exchange=""`, `x-dead-letter-routing-key="query.process.dlq"`. |
 | queue `query.process.dlq` | dead letters, for inspection. No consumer. |
+| queue `query.process.recheck` (JOB-1) | delay queue for deliveries of a job that another worker holds. Per-message TTL; expired messages dead-letter back to `query.process`. No consumer. |
 | publish | default exchange, routing key `query.process`. |
 
 Declared by `RabbitAdmin` on connection. `RabbitAutoConfiguration` is excluded
@@ -104,28 +105,32 @@ connection factory and makes no connection attempt** (verified by
 |---|---|---|
 | Pipeline business failure (bad SQL, LLM error, execution error) | `FAILED` with a safe, curated message | **acked** (state persisted; retrying would not help) |
 | Unexpected pipeline error | `FAILED` with a generic message (no leak) | **acked** |
-| Infrastructure failure (state transition can't persist), first attempt | stays non-terminal (`RUNNING` once the job has been claimed) | `basicNack(requeue=true)` — one redelivery; it re-attempts the work only if the failure happened before the job was claimed (see below) |
-| Infrastructure failure, redelivered | `FAILED` (best effort) | `basicNack(requeue=false)` → dead-lettered to `query.process.dlq` |
-| Job already `RUNNING` (left by a crash or an earlier failed attempt, or **still being processed by another worker**) | claim refused — pipeline not run again; on the redelivered message the job is marked `FAILED`, even if another worker is still running it | as an infrastructure failure: requeued once, then `FAILED` + dead-lettered |
+| Infrastructure failure before the job is claimed, first attempt | stays `PENDING` | `basicNack(requeue=true)` — one redelivery, which re-attempts the work |
+| Infrastructure failure before the job is claimed, redelivered | `FAILED` (best effort) | `basicNack(requeue=false)` → dead-lettered to `query.process.dlq` |
+| Infrastructure failure after this worker claimed the job (e.g. `COMPLETED` can't persist) | `FAILED`, set by the worker holding the claim | dead-lettered at once — a claimed job is never run again |
+| Job `RUNNING` under **another** worker's claim (JOB-1) | unchanged | parked in `query.process.recheck`, then **acked**; looked at again after `recheck-delay-ms` |
+| Job still `RUNNING` after `max-rechecks` (worker presumed crashed) | `FAILED` | dead-lettered |
+| Job `RUNNING` under another worker's claim, but the message cannot be parked (for example, the recheck queue is missing) | unchanged: a live worker still finishes the job; if the worker is dead, the job **stays `RUNNING`** (see *Not solved yet*) | requeued once, then dead-lettered |
 | Duplicate delivery of a `COMPLETED` / `FAILED` job (M0) | unchanged | **acked** and ignored — no events, no re-run |
 
 No custom retry framework — a single redelivery driven by the AMQP
-`redelivered` flag. **This redelivery is not a full retry.** Once a job has
-been claimed (`RUNNING`), a redelivered message cannot claim it again, so a
-failure after the claim (for example, the `COMPLETED` transition cannot be
-persisted) always ends with the job `FAILED` and the message dead-lettered.
-Only a failure before the claim is committed gets a second attempt.
+`redelivered` flag, and only for failures before the claim.
 
-**A running job can be marked `FAILED` even though its query succeeds.** If
-RabbitMQ redelivers the message while the first worker is still running the
-pipeline (for example, after that worker's channel or connection dropped), the
-redelivered message finds the job `RUNNING`, marks it `FAILED` and is
-dead-lettered. When the first worker then finishes, its `COMPLETED`
-transition is refused because `FAILED` is terminal. The job stays `FAILED`,
-although the query ran successfully once and a `SUCCESS` query-history entry
-was saved for it. Observed in the M0 review with H2 and a mocked AMQP channel;
-not yet reproduced against a real broker. This is the Phase 2 behaviour,
-unchanged by M0.
+**Duplicate delivery while the job is running (JOB-1).** Only the worker whose
+claim succeeded may finish a job. A second delivery that finds the job
+`RUNNING` cannot know whether that worker is alive or crashed, so it neither
+fails the job nor drops the message: it parks the message and checks again
+later. Normally the job has finished by then and the message is acked. A job
+that is still `RUNNING` after the whole period (default 40 × 15 s = 10 min,
+`querypilot.messaging.recheck-delay-ms` / `max-rechecks`) is marked `FAILED`
+and dead-lettered. All terminal transitions run under a row lock and never
+overwrite a terminal state. Consequences:
+
+- A job orphaned by a crash is reported `FAILED` only after about 10 minutes.
+- The period must be longer than the longest legitimate job. A worker that is
+  slower than that loses its result: the job stays `FAILED`.
+- Before JOB-1 the second delivery marked the running job `FAILED` and the
+  first worker's result was lost.
 
 Since M0 the `PENDING → RUNNING` transition is one conditional database
 `UPDATE` (`QueryJobRepository.claimPending`), so of any number of concurrent
@@ -144,7 +149,7 @@ in this phase.
 |---|---|
 | topic | `query.events` — one topic, 1 partition, 1 replica (local KRaft broker) |
 | message | JSON `QueryEvent` — `eventType`, `jobId`, `timestamp`, plus `rowCount` (COMPLETED) or `errorMessage` (FAILED, safe text only) |
-| key | `jobId` — all lifecycle events for one query stay ordered within a partition |
+| key | `jobId` — all lifecycle events for one query go to the same partition; this does not guarantee their lifecycle order (see *Not solved yet*) |
 | producer | `KafkaTemplate<String,String>`; failures are logged and swallowed; a send blocks at most `max.block.ms = 5000` ms when Kafka is unavailable (M0) |
 | consumer | one `@KafkaListener` — `QueryLifecycleListener`, group `querypilot-lifecycle` |
 
@@ -260,9 +265,14 @@ All local, open-source, zero-cost.
 ### Not solved yet (deferred)
 
 - Durable job recovery on the broker side beyond one RabbitMQ redelivery + DLQ.
-  A job stuck `RUNNING` after a crash is not re-driven (on redelivery it is
-  marked `FAILED`; in-process jobs are not recovered after a restart — a
+  A job stuck `RUNNING` after a crash is not re-driven (it is marked `FAILED`
+  once the recheck period is over; in-process jobs are not recovered after a restart — a
   recovery sweeper is planned for Phase 3 / M6).
+- Stale `RUNNING` jobs — if a worker dies **and** `query.process.recheck` is
+  unavailable, the message is dead-lettered but nothing marks the job `FAILED`,
+  so it can stay `RUNNING` indefinitely. This is an operational recovery
+  limitation: an operator has to find and resolve such a job. A future stale-job
+  recovery mechanism may address it.
 - Result-size limits — a completed job stores its full result as JSON.
 - Transactional outbox / publisher confirms — a RabbitMQ publish that fails
   after the job is persisted marks the job `FAILED`; a publish silently lost by
@@ -270,6 +280,12 @@ All local, open-source, zero-cost.
   failure is logged and the event is simply lost. Kafka event delivery is
   best-effort.
 - Event ordering across producers — `QUERY_REQUESTED` (API thread) and
-  `QUERY_STARTED` (consumer thread) share the `jobId` key but are emitted from
-  different threads, so a rare out-of-order append is possible; timestamps in
-  the events disambiguate.
+  `QUERY_STARTED` / `QUERY_COMPLETED` (consumer thread) share the `jobId` key,
+  but they can come from different application instances. Kafka preserves
+  record order within a partition, but independent producers do not have a
+  coordinated global ordering guarantee. Events from different application
+  instances can therefore arrive at the broker in an order different from their
+  logical lifecycle order: `QUERY_REQUESTED` can be stored after later events.
+  This was observed in 5 of 175 jobs (see `phase-3-m2.md`). Consumers must not
+  assume a global event order. Sorting by timestamp and checking state
+  transitions can reduce the problem but do not guarantee the order.
