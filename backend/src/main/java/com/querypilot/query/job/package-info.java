@@ -15,11 +15,14 @@
  *       message broker.</li>
  *   <li>{@code true} — RabbitMQ work dispatch
  *       ({@link com.querypilot.query.job.RabbitQueryJobDispatcher} →
- *       {@link com.querypilot.query.job.QueryJobRabbitConsumer}) plus Kafka
- *       lifecycle events
- *       ({@link com.querypilot.query.job.KafkaQueryEventEmitter} →
- *       {@link com.querypilot.query.job.QueryLifecycleListener}).</li>
+ *       {@link com.querypilot.query.job.QueryJobRabbitConsumer}).</li>
  * </ul>
+ * Kafka lifecycle events
+ * ({@link com.querypilot.query.job.KafkaQueryEventEmitter} →
+ * {@link com.querypilot.query.job.QueryLifecycleListener}) are switched by
+ * {@code querypilot.events.kafka.enabled}, which defaults to
+ * {@code querypilot.messaging.enabled} (Phase 3 / M0); when off, the
+ * {@link com.querypilot.query.job.NoOpQueryEventEmitter} is active.
  * The NL2SQL core is reused, never duplicated. The V1 synchronous endpoint
  * {@code POST /api/v1/query/generate} is unaffected.
  */

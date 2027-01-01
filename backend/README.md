@@ -4,7 +4,7 @@ This is the Spring Boot backend of QueryPilot. It turns natural-language questio
 
 ## Project Overview
 
-- **Status:** the V1 backend is complete and used by the Angular client. Phase 2 (asynchronous jobs, RabbitMQ, Kafka) is implemented, with a [known defect](#known-defect-query-history-owner-in-rabbitmq-mode) in RabbitMQ mode.
+- **Status:** the V1 backend is complete and used by the Angular client. Phase 2 (asynchronous jobs, RabbitMQ, Kafka) is implemented. Phase 3 M0, which stabilises it, is implemented but [not fully accepted yet](#phase-3-m0-changes).
 - **Package root:** `com.querypilot`
 - **Build tool:** Maven
 
@@ -72,9 +72,10 @@ backend/
     └── test/
         ├── java/com/querypilot/
         │   ├── QueryPilotApplicationTests.java
-        │   ├── config/          # Messaging settings
+        │   ├── config/          # Messaging settings, Kafka switch and broker client limits
         │   ├── controller/      # Job API and V1 regression tests
-        │   └── query/job/       # State machine, processor, RabbitMQ and Kafka tests
+        │   ├── query/job/       # State machine, processor, ownership, duplicate delivery, RabbitMQ and Kafka tests
+        │   └── service/impl/    # History owner in QueryService
         └── resources/
             └── application-test.yml
 ```
@@ -89,7 +90,7 @@ All endpoints are versioned under `/api/v1`. Every endpoint except `/auth/regist
 | Metadata | `GET /metadata/schemas`, `GET /metadata/schemas/{schema}`, `GET /metadata/tables/{schema}/{table}`, `GET /metadata/health` |
 | Prompt Engine | `POST /prompt/build` |
 | Query (V1, synchronous) | `POST /query/generate`, `POST /query/export/csv`, `POST /query/export/excel` |
-| Query Jobs (Phase 2, async) | `POST /queries` → `202` with a job id; `GET /queries/{id}` to poll status/result. Runs in-process by default, or through RabbitMQ with Kafka lifecycle events when `querypilot.messaging.enabled=true`. |
+| Query Jobs (Phase 2, async) | `POST /queries` → `202` with a job id; `GET /queries/{id}` to poll status/result. Runs in-process by default, or through RabbitMQ when `querypilot.messaging.enabled=true`. Kafka lifecycle events have their own switch. |
 | Query History | `GET /history`, `GET /history/{id}`, `DELETE /history/{id}` |
 | Saved Queries | `POST /saved-queries`, `GET /saved-queries`, `GET /saved-queries/{id}`, `PUT /saved-queries/{id}`, `DELETE /saved-queries/{id}` |
 
@@ -128,9 +129,12 @@ Configuration comes from environment variables. No real secrets are committed: t
 | `GEMINI_MODEL`                | common    | Gemini model name                      | `gemini-flash-latest`                           |
 | `GEMINI_ENDPOINT`             | common    | Gemini API base URL                    | `https://generativelanguage.googleapis.com/v1beta/models` |
 | `GEMINI_TIMEOUT`              | common    | Gemini request timeout, in milliseconds | `15000`                                        |
-| `QUERYPILOT_MESSAGING_ENABLED` | common  | `false` → async query jobs run in-process and no broker is contacted. `true` → `POST /api/v1/queries` dispatches via RabbitMQ and lifecycle events are published to Kafka; both brokers are then required. See [`docs/architecture/phase-2.md`](../docs/architecture/phase-2.md). | `false` |
+| `QUERYPILOT_MESSAGING_ENABLED` | common  | `false` → async query jobs run in-process, without RabbitMQ. `true` → `POST /api/v1/queries` dispatches via RabbitMQ, which is then required. See [`docs/architecture/phase-2.md`](../docs/architecture/phase-2.md). | `false` |
+| `QUERYPILOT_EVENTS_KAFKA_ENABLED` | common | Publishes lifecycle events to Kafka, which is then required. `false` → no Kafka beans and no connection. | not set — follows `QUERYPILOT_MESSAGING_ENABLED` |
 | `SPRING_RABBITMQ_HOST` / `_PORT` / `_USERNAME` / `_PASSWORD` | common | RabbitMQ connection — only used when messaging is enabled | `localhost` / `5672` / `guest` / `guest` |
-| `SPRING_KAFKA_BOOTSTRAP_SERVERS` | common | Kafka connection — only used when messaging is enabled | `localhost:9092` |
+| `SPRING_RABBITMQ_LISTENER_SIMPLE_PREFETCH` / `_CONCURRENCY` / `_MAX_CONCURRENCY` | common | Messages held per consumer, and the minimum and maximum number of consumers | `1` / `1` / `2` |
+| `SPRING_KAFKA_BOOTSTRAP_SERVERS` | common | Kafka connection — only used when Kafka events are enabled | `localhost:9092` |
+| `SPRING_KAFKA_PRODUCER_MAX_BLOCK_MS` | common | Longest time a publish may block its caller when Kafka is unavailable, in milliseconds | `5000` (5 seconds) |
 | `SPRING_KAFKA_CONSUMER_GROUP_ID` | common | Lifecycle-events consumer group | `querypilot-lifecycle` |
 
 The `prod` profile has **no defaults** for `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `JWT_SECRET` and `GEMINI_API_KEY`, so set all five. A missing Gemini key is not reported at startup; it only shows up when a query fails.
@@ -155,21 +159,34 @@ The backend has two processing paths that share the same `QueryService` pipeline
 | | `false` (default) | `true` |
 |---|---|---|
 | Dispatcher | `InProcessQueryJobDispatcher` (2–4 threads, queue of 50) | `RabbitQueryJobDispatcher` → queue `query.process` → `QueryJobRabbitConsumer` |
-| Lifecycle events | Dropped by `NoOpQueryEventEmitter` | `KafkaQueryEventEmitter` → topic `query.events` → `QueryLifecycleListener` |
-| Infrastructure | PostgreSQL | PostgreSQL, RabbitMQ and Kafka |
+| Infrastructure | PostgreSQL | PostgreSQL and RabbitMQ |
 
-- **RabbitMQ dispatches work.** The consumer acknowledges manually, after the final job state is saved. An infrastructure failure gets one redelivery, then the message goes to `query.process.dlq`.
-- **Kafka streams events.** `QUERY_REQUESTED`, `QUERY_STARTED`, `QUERY_COMPLETED` and `QUERY_FAILED` are sent as JSON with the job ID as the key. The consumer keeps a small in-memory projection; it never runs SQL or changes job state.
+`querypilot.events.kafka.enabled` selects what happens to lifecycle events. If it is not set, it follows `querypilot.messaging.enabled`, so turning on messaging alone also turns on Kafka events. Either switch can be on without the other.
+
+| | `false` | `true` |
+|---|---|---|
+| Lifecycle events | Dropped by `NoOpQueryEventEmitter` | `KafkaQueryEventEmitter` → topic `query.events` → `QueryLifecycleListener` |
+| Additional infrastructure | None | Kafka |
+
+- **RabbitMQ dispatches work.** The consumer acknowledges manually, after the final job state is saved. An infrastructure failure gets one redelivery, then the message goes to `query.process.dlq`. A duplicate message for a finished job is acknowledged and ignored.
+- **Kafka streams events.** `QUERY_REQUESTED`, `QUERY_STARTED`, `QUERY_COMPLETED` and `QUERY_FAILED` are sent as JSON with the job ID as the key. The consumer keeps a small in-memory projection; it never runs SQL or changes job state. If Kafka is unavailable, each publish can block its caller for up to 5 seconds; the failure is then logged and the event is lost.
 - **Interrupted jobs differ by mode.** An in-process job has no stored message, so after a crash or restart it may stay `PENDING` or `RUNNING`. In RabbitMQ mode, a started job can be marked `FAILED` when its message is redelivered. Neither mode resumes a started job.
 - **Not implemented:** live status with server-sent events (SSE).
 
-### Known defect: query history owner in RabbitMQ mode
+### Phase 3 M0 changes
 
-With messaging enabled, `QueryHistoryServiceImpl` reads the user from the `SecurityContext`, which a RabbitMQ listener thread does not have. From the code, the expected result is that the SQL runs, the history save fails, and the job ends `FAILED`. V1 requests and in-process jobs are not affected.
+M0 stabilises the asynchronous path. It does not change the V1 endpoint.
 
-This version does not contain the fix. Phase 3 M0 (tag [`phase3-m0`](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/tree/phase3-m0)) passes the owner from the stored job explicitly. Until M0 is merged, use the in-process mode for asynchronous queries.
+- **Explicit job owner.** In Phase 2, query history read the user from the `SecurityContext`, which a RabbitMQ listener thread does not have, so a successful query job ended `FAILED`. The worker now passes the owner from the stored job to `QueryService` and `QueryHistoryService`.
+- **Atomic claim.** A worker starts a job with one conditional update, `QueryJobRepository.claimPending`. If several workers receive the same job, only one runs the query.
+- **Separate Kafka switch, limited blocking and consumer limits**, as described above.
+- **Backend CI** and 31 more tests.
 
-Full design, failure handling and the defect in detail: [`docs/architecture/phase-2.md`](../docs/architecture/phase-2.md).
+**Not fully accepted yet.** The owner fix is covered by automated tests with H2 and a mocked RabbitMQ channel. Checking the saved owner with a real broker is still outstanding.
+
+**Known limitation (JOB-1).** If RabbitMQ redelivers a message while the first worker is still running the query, the job is marked `FAILED` and the first worker's later result is discarded. M0 does not fix this. A fix was developed separately in M2 (tag [`phase3-m2`](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/tree/phase3-m2)) and is not part of this version.
+
+Design and failure handling: [`docs/architecture/phase-2.md`](../docs/architecture/phase-2.md). Changes, evidence and open checks: [`docs/architecture/phase-3-m0.md`](../docs/architecture/phase-3-m0.md).
 
 ## Running the Project
 
@@ -204,7 +221,14 @@ export GEMINI_API_KEY=<your-gemini-key>
 mvn spring-boot:run
 ```
 
-To use RabbitMQ and Kafka, read the [known defect](#known-defect-query-history-owner-in-rabbitmq-mode) first. Then start all containers with `docker compose -f docker/docker-compose.yml up -d` from the repository root, and set `QUERYPILOT_MESSAGING_ENABLED=true`.
+To use message brokers, start the containers from the repository root. Kafka and Kafka UI are in the Compose profile `kafka` and do not start without it.
+
+| Mode | Containers | Variables |
+|---|---|---|
+| RabbitMQ and Kafka | `docker compose -f docker/docker-compose.yml --profile kafka up -d` | `QUERYPILOT_MESSAGING_ENABLED=true` |
+| RabbitMQ only | `docker compose -f docker/docker-compose.yml up -d` | `QUERYPILOT_MESSAGING_ENABLED=true` and `QUERYPILOT_EVENTS_KAFKA_ENABLED=false` |
+
+These commands also start the Compose PostgreSQL on port 5432.
 
 Or run the packaged jar directly:
 
@@ -230,7 +254,9 @@ java -jar target/querypilot-1.0-SNAPSHOT.jar
 mvn test
 ```
 
-The 47 tests use an in-memory H2 database in PostgreSQL-compatibility mode, mocks and Spring test contexts. They need no external database, broker or Gemini key. What they cover, and what they do not, is described under [Testing and Verification](../README.md#testing-and-verification) in the root README.
+The 78 tests (47 from Phase 2, 31 added in M0) use an in-memory H2 database in PostgreSQL-compatibility mode, mocks and Spring test contexts. They need no external database, broker or Gemini key. What they cover, and what they do not, is described under [Testing and Verification](../README.md#testing-and-verification) in the root README.
+
+The [backend CI workflow](../.github/workflows/backend-ci.yml) runs `mvn -B -ntp test` with Java 21 on GitHub Actions, for pushes and pull requests that change `backend/` or the workflow itself.
 
 ## Roadmap
 

@@ -1,9 +1,10 @@
 package com.querypilot.query.job;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.querypilot.config.KafkaEventsCondition;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
@@ -21,10 +22,12 @@ import java.util.UUID;
  *
  * <p>Strictly observational — it never runs SQL, calls the LLM, or changes
  * {@link QueryJob} state (that stays entirely with the RabbitMQ worker).
- * Active only when {@code querypilot.messaging.enabled=true}.
+ * Active only when {@link com.querypilot.config.KafkaEventsCondition Kafka events are enabled}
+ * ({@code querypilot.events.kafka.enabled}, defaulting to
+ * {@code querypilot.messaging.enabled}).
  */
 @Component
-@ConditionalOnProperty(prefix = "querypilot.messaging", name = "enabled", havingValue = "true")
+@Conditional(KafkaEventsCondition.Enabled.class)
 public class QueryLifecycleListener {
 
     private static final Logger log = LoggerFactory.getLogger(QueryLifecycleListener.class);

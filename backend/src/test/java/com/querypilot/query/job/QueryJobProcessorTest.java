@@ -20,6 +20,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -60,6 +61,15 @@ class QueryJobProcessorTest {
                 .build();
     }
 
+    /** The atomic claim succeeds: the job moves PENDING → RUNNING, as the database update would. */
+    private void claimSucceeds(UUID id, QueryJob job) {
+        when(repository.claimPending(eq(id), any(), eq(QueryJobStatus.PENDING), eq(QueryJobStatus.RUNNING)))
+                .thenAnswer(invocation -> {
+                    job.markRunning();
+                    return 1;
+                });
+    }
+
     private List<QueryEvent> emittedEvents() {
         ArgumentCaptor<QueryEvent> events = ArgumentCaptor.forClass(QueryEvent.class);
         verify(eventEmitter, atLeastOnce()).emit(events.capture());
@@ -71,12 +81,13 @@ class QueryJobProcessorTest {
         UUID id = UUID.randomUUID();
         QueryJob job = pendingJob(id);
         when(repository.findByJobId(id)).thenReturn(Optional.of(job));
-        when(queryService.executeQuery(any())).thenReturn(QueryExecutionResponse.builder()
+        claimSucceeds(id, job);
+        when(queryService.executeQuery(any(), any())).thenReturn(QueryExecutionResponse.builder()
                 .sql("SELECT 1").executionTimeMs(2).rowCount(3).columns(List.of()).rows(List.of()).build());
 
         processor.process(id, "q");
 
-        verify(queryService).executeQuery(any());
+        verify(queryService).executeQuery(any(), eq("user@querypilot.test"));
         assertThat(job.getStatus()).isEqualTo(QueryJobStatus.COMPLETED);
         assertThat(job.getResultJson()).contains("\"sql\":\"SELECT 1\"");
 
@@ -92,7 +103,8 @@ class QueryJobProcessorTest {
         UUID id = UUID.randomUUID();
         QueryJob job = pendingJob(id);
         when(repository.findByJobId(id)).thenReturn(Optional.of(job));
-        when(queryService.executeQuery(any()))
+        claimSucceeds(id, job);
+        when(queryService.executeQuery(any(), any()))
                 .thenThrow(new LLMException(ApplicationConstants.LLM_REQUEST_FAILED_MESSAGE));
 
         processor.process(id, "q");
@@ -111,7 +123,8 @@ class QueryJobProcessorTest {
         UUID id = UUID.randomUUID();
         QueryJob job = pendingJob(id);
         when(repository.findByJobId(id)).thenReturn(Optional.of(job));
-        when(queryService.executeQuery(any()))
+        claimSucceeds(id, job);
+        when(queryService.executeQuery(any(), any()))
                 .thenThrow(new RuntimeException("datasource url=jdbc://secret password=hunter2"));
 
         processor.process(id, "q");
