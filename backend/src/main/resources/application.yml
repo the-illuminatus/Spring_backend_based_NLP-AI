@@ -6,10 +6,12 @@ spring:
   jpa:
     open-in-view: false
   autoconfigure:
-    # RabbitMQ and Kafka auto-configuration are imported explicitly (by
-    # QueryJobMessagingConfig / QueryEventsKafkaConfig) only when
-    # querypilot.messaging.enabled=true, so baseline mode never creates a
-    # connection factory or attempts a connection to either broker.
+    # RabbitMQ and Kafka auto-configuration are imported explicitly, each only
+    # when its switch is on: RabbitMQ by QueryJobMessagingConfig
+    # (querypilot.messaging.enabled=true), Kafka by QueryEventsKafkaConfig
+    # (querypilot.events.kafka.enabled, defaulting to messaging.enabled). With
+    # both off (baseline mode) no connection factory is created and no
+    # connection is attempted to either broker.
     exclude:
       - org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration
       - org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration
@@ -18,6 +20,17 @@ spring:
     port: ${SPRING_RABBITMQ_PORT:5672}
     username: ${SPRING_RABBITMQ_USERNAME:guest}
     password: ${SPRING_RABBITMQ_PASSWORD:guest}
+    listener:
+      simple:
+        # Phase 3 / M0: each query job holds a worker for a whole LLM call (and
+        # SQL execution), so a consumer takes one unacknowledged message at a
+        # time (prefetch 1; Spring AMQP's default is 250, which would park
+        # waiting jobs behind a busy consumer instead of leaving them on the
+        # queue for another one). 1–2 consumers per instance keep the LLM
+        # request rate bounded on the free tier.
+        prefetch: ${SPRING_RABBITMQ_LISTENER_SIMPLE_PREFETCH:1}
+        concurrency: ${SPRING_RABBITMQ_LISTENER_SIMPLE_CONCURRENCY:1}
+        max-concurrency: ${SPRING_RABBITMQ_LISTENER_SIMPLE_MAX_CONCURRENCY:2}
   kafka:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     consumer:
@@ -28,6 +41,12 @@ spring:
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        # Bound how long KafkaTemplate.send() may block the caller (e.g. the
+        # request thread emitting REQUESTED) while metadata is unavailable —
+        # Kafka down or unreachable. Kafka's default is 60000 ms. Event emission
+        # is best-effort: on timeout the send fails, is logged and swallowed.
+        max.block.ms: ${SPRING_KAFKA_PRODUCER_MAX_BLOCK_MS:5000}
 
 server:
   port: ${SERVER_PORT:8080}
@@ -50,8 +69,21 @@ querypilot:
     #                     auto-configuration excluded, no connection attempted.
     #   true            → work dispatched via RabbitMQ (queue "query.process",
     #                     a consumer runs the existing QueryService pipeline)
-    #                     and lifecycle events published to Kafka (topic
-    #                     "query.events"). Requires a running RabbitMQ + Kafka.
+    #                     and, unless querypilot.events.kafka.enabled says
+    #                     otherwise, lifecycle events published to Kafka.
+    #                     Requires a running RabbitMQ (+ Kafka when events on).
     # The V1 synchronous endpoint POST /api/v1/query/generate is unaffected
     # either way. SSE is not implemented. See docs/architecture/phase-2.md.
     enabled: ${QUERYPILOT_MESSAGING_ENABLED:false}
+  events:
+    kafka:
+      # Phase 3 / M0: publish query lifecycle events (REQUESTED, STARTED,
+      # COMPLETED, FAILED) to Kafka topic "query.events", independently of the
+      # job transport above. Unset → follows querypilot.messaging.enabled, so
+      # the Phase 2 single-switch behaviour is unchanged by default.
+      #   true  → Kafka producer + lifecycle consumer; requires a running Kafka
+      #           (docker compose --profile kafka).
+      #   false → events are not published (no-op emitter); no Kafka beans,
+      #           no connection attempt — e.g. RabbitMQ-only mode.
+      # The same default is applied in code (KafkaEventsCondition).
+      enabled: ${QUERYPILOT_EVENTS_KAFKA_ENABLED:${querypilot.messaging.enabled:false}}

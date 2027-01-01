@@ -55,7 +55,7 @@ class QueryJobLifecycleIntegrationTest {
 
     @Test
     void submit_persists_a_pending_job_owned_by_the_current_user() {
-        when(queryService.executeQuery(any())).thenReturn(QueryExecutionResponse.builder()
+        when(queryService.executeQuery(any(), any())).thenReturn(QueryExecutionResponse.builder()
                 .sql("SELECT count(*) FROM customers").executionTimeMs(1).rowCount(0)
                 .columns(List.of()).rows(List.of()).build());
 
@@ -76,7 +76,7 @@ class QueryJobLifecycleIntegrationTest {
 
     @Test
     void pending_to_running_to_completed() {
-        when(queryService.executeQuery(any())).thenReturn(QueryExecutionResponse.builder()
+        when(queryService.executeQuery(any(), any())).thenReturn(QueryExecutionResponse.builder()
                 .sql("SELECT count(*) FROM customers")
                 .executionTimeMs(4)
                 .rowCount(1)
@@ -100,7 +100,7 @@ class QueryJobLifecycleIntegrationTest {
 
     @Test
     void pending_to_running_to_failed_with_a_safe_message() {
-        when(queryService.executeQuery(any()))
+        when(queryService.executeQuery(any(), any()))
                 .thenThrow(new LLMException("The AI model request failed. Please try again later."));
 
         UUID jobId = asUser("alice@querypilot.test",
@@ -117,7 +117,7 @@ class QueryJobLifecycleIntegrationTest {
 
     @Test
     void an_unexpected_error_never_leaks_provider_details_into_the_job() {
-        when(queryService.executeQuery(any()))
+        when(queryService.executeQuery(any(), any()))
                 .thenThrow(new RuntimeException("Gemini rejected api_key=SEKRET-8f3d-should-not-surface"));
 
         UUID jobId = asUser("alice@querypilot.test",

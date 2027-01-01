@@ -8,6 +8,7 @@ import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.amqp.support.AmqpHeaders;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.messaging.handler.annotation.Header;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -59,6 +60,12 @@ public class QueryJobRabbitConsumer {
                 log.warn("Query job {} failed; requeueing for one retry", jobId, ex);
                 channel.basicNack(deliveryTag, false, true);
             }
+        } finally {
+            // Listener-container threads are pooled and long-lived. Job owners are
+            // passed explicitly (never via the security context), so nothing should
+            // be here — clear defensively so no authentication can ever survive
+            // from one message to the next.
+            SecurityContextHolder.clearContext();
         }
     }
 }

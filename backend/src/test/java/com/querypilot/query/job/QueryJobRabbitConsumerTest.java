@@ -7,9 +7,13 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 
+import java.util.List;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -76,5 +80,25 @@ class QueryJobRabbitConsumerTest {
         consumer.onQueryCommand(new QueryCommand(jobId, "q"), channel, 3L, null);
 
         verify(channel).basicNack(3L, false, true);
+    }
+
+    @Test
+    void no_authentication_survives_on_the_listener_thread_after_success_or_failure() throws Exception {
+        UUID ok = UUID.randomUUID();
+        UUID failing = UUID.randomUUID();
+        doThrow(new IllegalStateException("boom")).when(processor).process(failing, "q");
+
+        placeStaleAuthentication();
+        consumer.onQueryCommand(new QueryCommand(ok, "q"), channel, 1L, Boolean.FALSE);
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+
+        placeStaleAuthentication();
+        consumer.onQueryCommand(new QueryCommand(failing, "q"), channel, 2L, Boolean.FALSE);
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    }
+
+    private static void placeStaleAuthentication() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("stale@querypilot.test", "n/a", List.of()));
     }
 }

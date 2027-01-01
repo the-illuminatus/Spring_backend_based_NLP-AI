@@ -15,6 +15,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.LocalDateTime;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -69,12 +71,18 @@ public class QueryJobProcessor {
     }
 
     public void process(UUID jobId, String question) {
-        transition(jobId, QueryJob::markRunning);
+        Optional<String> claimedOwner = claim(jobId);
+        if (claimedOwner.isEmpty()) {
+            return; // duplicate delivery of an already finished job — nothing to do
+        }
+        String owner = claimedOwner.get();
         eventEmitter.emit(QueryEvent.started(jobId));
 
         QueryExecutionResponse result;
         try {
-            result = queryService.executeQuery(QueryRequest.builder().question(question).build());
+            // The owner comes from the persisted job, never from the worker
+            // thread's security context (a RabbitMQ listener thread has none).
+            result = queryService.executeQuery(QueryRequest.builder().question(question).build(), owner);
         } catch (InvalidSqlException | LLMException | QueryExecutionException ex) {
             // Curated, user-safe messages by contract (never raw provider/DB text).
             log.info("Query job {} failed: {}", jobId, ex.getMessage());
@@ -103,6 +111,39 @@ public class QueryJobProcessor {
     private void fail(UUID jobId, String safeErrorMessage) {
         transition(jobId, job -> job.markFailed(safeErrorMessage));
         eventEmitter.emit(QueryEvent.failed(jobId, safeErrorMessage));
+    }
+
+    /**
+     * Claims the job ({@code PENDING → RUNNING}) atomically, in its own short
+     * transaction, and returns the job owner's email.
+     * <ul>
+     *   <li>Claimed by this caller → the owner; the pipeline may run. Only one
+     *       caller can ever get here for a given job (at-most-once execution).</li>
+     *   <li>Job already {@code COMPLETED}/{@code FAILED} → empty: a duplicate
+     *       delivery, ignored. The caller returns normally (the RabbitMQ consumer
+     *       acks it); no event is emitted and the pipeline does not run.</li>
+     *   <li>Job {@code RUNNING} (another worker holds it, or a crash left it
+     *       there) or missing → {@link IllegalStateException}, exactly as the
+     *       former in-memory {@code markRunning()} transition did, so the
+     *       existing retry / dead-letter semantics are unchanged.</li>
+     * </ul>
+     */
+    private Optional<String> claim(UUID jobId) {
+        return transactionTemplate.execute(status -> {
+            int claimed = repository.claimPending(jobId, LocalDateTime.now(),
+                    QueryJobStatus.PENDING, QueryJobStatus.RUNNING);
+            QueryJob job = repository.findByJobId(jobId)
+                    .orElseThrow(() -> new IllegalStateException("Query job not found: " + jobId));
+            if (claimed == 1) {
+                return Optional.of(job.getUserEmail());
+            }
+            if (job.getStatus().isTerminal()) {
+                log.info("Ignoring duplicate delivery of query job {} (already {})", jobId, job.getStatus());
+                return Optional.<String>empty();
+            }
+            throw new IllegalStateException(
+                    "Illegal query job transition: " + job.getStatus() + " -> " + QueryJobStatus.RUNNING);
+        });
     }
 
     private void transition(UUID jobId, Consumer<QueryJob> mutation) {

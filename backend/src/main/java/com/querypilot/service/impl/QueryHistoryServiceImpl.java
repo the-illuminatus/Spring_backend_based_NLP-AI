@@ -30,8 +30,17 @@ public class QueryHistoryServiceImpl implements QueryHistoryService {
 
     @Override
     public void save(String question, String generatedSql, long executionTimeMs, int rowCount, QueryStatus status) {
+        save(currentUserEmail(), question, generatedSql, executionTimeMs, rowCount, status);
+    }
+
+    @Override
+    public void save(String ownerEmail, String question, String generatedSql, long executionTimeMs, int rowCount,
+                     QueryStatus status) {
+        if (ownerEmail == null || ownerEmail.isBlank()) {
+            throw new IllegalArgumentException("Query history owner is required");
+        }
         QueryHistory history = QueryHistory.builder()
-                .userEmail(currentUserEmail())
+                .userEmail(ownerEmail)
                 .question(question)
                 .generatedSql(generatedSql)
                 .executionTimeMs(executionTimeMs)
