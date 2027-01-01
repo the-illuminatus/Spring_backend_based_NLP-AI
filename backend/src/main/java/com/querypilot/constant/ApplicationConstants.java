@@ -42,6 +42,8 @@ public final class ApplicationConstants {
 
     // RAG preview messages
     public static final String RAG_PREVIEW_SUCCESS_MESSAGE = "SQL preview generated. It was not executed.";
+    public static final String KNOWLEDGE_STORE_UNAVAILABLE_MESSAGE =
+            "The knowledge store is not available. Please try again later.";
     public static final String SQL_VALIDATION_SCOPE_NOTE =
             "Basic pattern checks only. Passing does not mean the SQL is correct or safe to run.";
 

@@ -130,3 +130,12 @@ querypilot:
     enabled: ${QUERYPILOT_RAG_ENABLED:false}
     embedding-model: ${QUERYPILOT_RAG_EMBEDDING_MODEL:gemini-embedding-2}
     embedding-dimensions: ${QUERYPILOT_RAG_EMBEDDING_DIMENSIONS:768}
+    # Phase 3 / RAG-2: where the knowledge vectors are kept. The knowledge is always rag/knowledge.yml.
+    #   classpath (default) → in memory, embedded again after every restart.
+    #   postgres            → in a separate PostgreSQL database with pgvector (setup: backend/db/rag).
+    #                         If it is unavailable, previews with knowledge answer 503; no fallback.
+    store: ${QUERYPILOT_RAG_STORE:classpath}
+    postgres:
+      url: ${QUERYPILOT_RAG_POSTGRES_URL:}
+      username: ${QUERYPILOT_RAG_POSTGRES_USERNAME:}
+      password: ${QUERYPILOT_RAG_POSTGRES_PASSWORD:}

@@ -6,7 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * Binds the RAG-1 switch and embedding settings (prefix {@code querypilot.rag}).
+ * Binds the RAG switch, embedding and vector store settings (prefix {@code querypilot.rag}).
  * <p>
  * RAG components are gated on {@code enabled} with
  * {@code @ConditionalOnProperty(prefix = "querypilot.rag", name = "enabled", havingValue = "true")}.
@@ -26,4 +26,25 @@ public class RagProperties {
     private String embeddingModel = "gemini-embedding-2";
 
     private int embeddingDimensions = 768;
+
+    /** Where the knowledge vectors are kept. The knowledge itself is always {@code rag/knowledge.yml}. */
+    private Store store = Store.CLASSPATH;
+
+    /** Used only with {@link Store#POSTGRES}. */
+    private Postgres postgres = new Postgres();
+
+    public enum Store {
+        /** In memory; embedded again after every restart. */
+        CLASSPATH,
+        /** In a separate PostgreSQL database with pgvector. */
+        POSTGRES
+    }
+
+    @Getter
+    @Setter
+    public static class Postgres {
+        private String url;
+        private String username;
+        private String password;
+    }
 }

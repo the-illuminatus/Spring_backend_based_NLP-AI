@@ -16,6 +16,7 @@ import java.util.List;
  */
 @Component
 @ConditionalOnProperty(prefix = "querypilot.rag", name = "enabled", havingValue = "true")
+@ConditionalOnProperty(prefix = "querypilot.rag", name = "store", havingValue = "classpath", matchIfMissing = true)
 public class InMemoryKnowledgeIndex implements KnowledgeIndex {
 
     private static final Logger log = LoggerFactory.getLogger(InMemoryKnowledgeIndex.class);

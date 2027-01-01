@@ -110,6 +110,12 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.error(ex.getMessage() != null ? ex.getMessage() : ApplicationConstants.GENERIC_ERROR_MESSAGE));
     }
 
+    @ExceptionHandler(KnowledgeStoreUnavailableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleKnowledgeStoreUnavailable(KnowledgeStoreUnavailableException ex) {
+        // The message is fixed and safe; the reason was logged where the failure happened.
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(ApiResponse.error(ex.getMessage()));
+    }
+
     @ExceptionHandler(InvalidSqlException.class)
     public ResponseEntity<ApiResponse<Void>> handleInvalidSql(InvalidSqlException ex) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
