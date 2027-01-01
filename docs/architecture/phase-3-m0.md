@@ -7,7 +7,7 @@ not change the V1 synchronous endpoint (`POST /api/v1/query/generate`).
 Branch: `feature/phase3-m0-stabilisation` (created from
 `feature/phase2-event-driven-nl2sql`). Status: **implemented, automated tests
 passing, manual acceptance partially complete — see
-[Outstanding acceptance checks](#outstanding-acceptance-checks).**
+[Acceptance status](#acceptance-status).**
 
 ## Summary of changes
 
@@ -115,6 +115,9 @@ built from this branch, `dev` profile, synthetic users
 `GEMINI_API_KEY` environment variable. **Docker is not installed** on the test
 machine, so no RabbitMQ or Kafka broker was available.
 
+This section records the original run of December 2026 and is kept as it was.
+Later checks with real brokers are in [Acceptance status](#acceptance-status).
+
 | Scenario | Status | Result |
 |---|---|---|
 | (a) RabbitMQ + Kafka (`--profile kafka`): job `COMPLETED`, history owned by the job owner, 4 lifecycle events | **Not run — blocked** | Docker not available. |
@@ -210,21 +213,43 @@ table below describes M0. JOB-2 to JOB-4 were not reassessed after the fix.
 | SEC-1 | High (Critical if deployed as is) | Generated SQL (V1 and async) runs through the application's single `DataSource` on the application database (`querypilot`), in the local `dev` setup as the PostgreSQL superuser `postgres`, with autocommit. The keyword denylist in `DefaultSQLValidator` accepts reads of `users` and all users' history, `SELECT … INTO`, and superuser functions such as `pg_read_file`. | M3: `TargetSqlExecutor` as `qp_reader` on `querypilot_target` (plan §8.2); moving V1 onto it requires gate G1 (Q1), not yet approved. |
 | SEC-2 | Medium | No statement timeout, row limit or read-only transaction for generated SQL; all rows are loaded into memory. | M3: database- and driver-level limits (plan §8.2). |
 
-## Outstanding acceptance checks
+## Acceptance status
 
-M0 is not fully accepted until these are run and recorded here:
+Updated on 2027-01-01. **M0 is a completed implementation milestone, but it is
+not fully accepted.** The CI, Compose and broker results below are for the M0
+commit `41a6649` (Spring Boot 3.2.4), which the tag `phase3-m0` marks. Scenarios
+(c) and (d) were run on the M0 branch before that commit. This update is a later
+documentation change, so the tagged version of this file still has the old list.
 
-1. **Scenario (a)** — `docker compose --profile kafka up -d`,
-   `QUERYPILOT_MESSAGING_ENABLED=true`: job `COMPLETED`; history saved under the
-   job owner; `query.process` message acked, `query.process.dlq` empty;
-   `query.events` carries `QUERY_REQUESTED → QUERY_STARTED → QUERY_COMPLETED`
-   keyed by `jobId`. *(This is the end-to-end check of the RabbitMQ owner fix.)*
-2. **Scenario (b)** — `docker compose up -d` (no profile),
-   `QUERYPILOT_MESSAGING_ENABLED=true`, `QUERYPILOT_EVENTS_KAFKA_ENABLED=false`:
-   job `COMPLETED`; no Kafka beans and no Kafka connection attempts in the log.
-3. **Compose validation** — `docker compose -f docker/docker-compose.yml config --services`
-   with and without `--profile kafka`.
-4. **CI** — first run of `.github/workflows/backend-ci.yml` on GitHub (the
-   branch has not been pushed); then add the CI status badge to `README.md`.
-5. *(Optional)* Scenario (c) on the default `gemini-flash-latest` once that
-   model is available again.
+The broker tests were run later, as the 3.2.4 comparison for M2. Their evidence
+is kept outside the repository: E7 (2026-12-26, RabbitMQ only) and AC-2
+(2026-12-29, RabbitMQ and Kafka together). Both used a stub model, not Gemini,
+and separate containers, not the Compose file.
+
+### Passed
+
+| Check | Result |
+|---|---|
+| First CI run | Passed on 2026-12-29 ([run 52448817040](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/actions/runs/52448817040)). |
+| Compose file | `docker compose config` accepts it (2027-01-01). Services: `postgres` and `rabbitmq`; with `--profile kafka` also `kafka` and `kafka-ui`. The containers were not started from it. |
+| (d) Kafka events on, Kafka not running | Passed in the original run, see [above](#d-kafka-events-enabled-kafka-not-running). |
+| Malformed message on a real broker | Dead-lettered, and the queue keeps working (E7). |
+
+### Partially covered
+
+| Scenario | Shown | Not shown |
+|---|---|---|
+| (a) RabbitMQ and Kafka | AC-2, on PostgreSQL: 41 of 41 checks. All 137 jobs reached the expected final state (126 `COMPLETED`, 11 expected `FAILED`), with one history row per successful query and no missing or duplicate event. A successful job sent `QUERY_REQUESTED → QUERY_STARTED → QUERY_COMPLETED`, keyed by `jobId`. The dead-letter queue stayed empty. | That the history row belongs to the job owner; a real Gemini call; the Compose setup. |
+| (b) RabbitMQ on, Kafka off | E7: 11 of 11 tests, including a job from `POST` to `COMPLETED`. Kafka does not appear in the log. `KafkaEventsSwitchWiringTest` checks that QueryPilot creates no Kafka beans. | The same as for (a), and PostgreSQL: E7 used H2. |
+| (c) In-process mode | `COMPLETED` with `gemini-3.5-flash-lite`, and the history row belonged to the job owner. | The default model `gemini-flash-latest`: five attempts failed with HTTP 503 or a timeout. |
+
+### Outstanding
+
+1. **History owner with a real broker.** The broker tests counted history rows
+   but did not check `user_email`. This is the end-to-end check of the RabbitMQ
+   owner fix. So far the owner is verified by automated tests with a mocked
+   AMQP channel (`QueryJobWorkerOwnershipIntegrationTest`) and by scenario (c).
+2. **One run of (a) and (b) as first planned:** brokers and PostgreSQL started
+   with `docker compose up -d`, with and without `--profile kafka`, and a real
+   Gemini call.
+3. *(Optional)* Scenario (c) with `gemini-flash-latest`.
