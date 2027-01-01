@@ -1,34 +1,45 @@
 # QueryPilot
 
-**Enterprise-grade, AI-powered Natural Language to SQL platform.**
+**Ask a PostgreSQL database questions in plain English. QueryPilot generates the SQL, validates it, runs it and returns the result.**
 
 ![Java](https://img.shields.io/badge/Java-21-orange)
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.2.4-brightgreen)
 ![Angular](https://img.shields.io/badge/Angular-19-red)
+![Messaging](https://img.shields.io/badge/RabbitMQ%20%2B%20Kafka-optional-blue)
 ![License](https://img.shields.io/badge/License-MIT-blue)
-![Version](https://img.shields.io/badge/Version-v2.4--RC-lightgrey)
 
-QueryPilot lets users query relational databases in plain English. It is built on a modern Spring Boot backend designed around enterprise conventions — layered architecture, centralized error handling, JWT authentication, and a security-first foundation — with a metadata-aware prompt engineering layer, Google Gemini generating SQL directly from natural language questions, and a full execution, history, and export pipeline behind it. That backend is now fronted by a complete Angular + Angular Material client — login/registration, a query console, dashboard, history, saved queries, and profile — giving QueryPilot a genuine end-to-end natural language to SQL experience.
+QueryPilot is a full-stack natural-language-to-SQL (NL2SQL) application. A Spring Boot backend builds a prompt from live PostgreSQL metadata, Google Gemini proposes a SQL statement, and a validator checks that statement before anything is executed. An Angular client provides login, a query console, history, saved queries and export.
+
+The backend can process a question in two ways:
+
+- **V1, synchronous:** one HTTP request runs the whole pipeline and returns the result. This is what the Angular client uses.
+- **V2, asynchronous (Phase 2):** the API accepts a job and returns immediately, and the caller polls for the result. Jobs run in-process by default, or through RabbitMQ with Kafka lifecycle events when messaging is enabled.
+
+V1 and V2 are names for the two processing paths, not URL versions. Both are served under `/api/v1`, and both run the same NL2SQL pipeline.
 
 ---
 
 ## Table of Contents
 
 - [Why QueryPilot?](#why-querypilot)
-- [Features](#features)
-- [Feature Deep Dive](#feature-deep-dive)
-- [Current Capabilities](#current-capabilities)
-- [High-Level Architecture](#high-level-architecture)
-- [AI Query Generation & Execution Pipeline](#ai-query-generation--execution-pipeline)
-- [Repository Structure](#repository-structure)
-- [Technology Stack](#technology-stack)
-- [Development Roadmap](#development-roadmap)
-- [Project Status](#project-status)
-- [API Documentation](#api-documentation)
-- [Security](#security)
 - [Screenshots](#screenshots)
-- [Documentation](#documentation)
+- [Features](#features)
+- [Architecture](#architecture)
+- [V1: Synchronous Query Flow](#v1-synchronous-query-flow)
+- [V2: Asynchronous Query Jobs](#v2-asynchronous-query-jobs)
+- [Messaging: RabbitMQ and Kafka](#messaging-rabbitmq-and-kafka)
+- [Security](#security)
+- [API Reference](#api-reference)
+- [Data and Persistence](#data-and-persistence)
+- [Technology Stack](#technology-stack)
 - [Setup Guide](#setup-guide)
+- [Configuration](#configuration)
+- [Testing and Verification](#testing-and-verification)
+- [Design Decisions](#design-decisions)
+- [Known Limitations](#known-limitations)
+- [Repository Structure](#repository-structure)
+- [Project Status and Roadmap](#project-status-and-roadmap)
+- [Documentation](#documentation)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -36,396 +47,390 @@ QueryPilot lets users query relational databases in plain English. It is built o
 
 ## Why QueryPilot?
 
-- **Natural language to SQL** — describe the data you want, and QueryPilot generates, validates, and executes the SQL for you.
-- **AI-powered generation** — a metadata-aware Prompt Engine and Google Gemini turn plain English into SQL, not hand-written templates.
-- **PostgreSQL-aware** — SQL is grounded in real, live-discovered database metadata, not assumed schema.
-- **Safe by construction** — every generated statement passes through SQL validation before it is ever allowed to execute.
-- **Enterprise architecture** — a conventional, layered Spring Boot structure that scales with the team.
-- **Secure by design** — JWT authentication protects every endpoint beyond registration and login.
-- **Extensible core** — infrastructure (responses, exceptions, security, constants, the LLM and database-execution abstractions) is built once and reused by every feature that follows.
-- **Self-documenting API** — a full OpenAPI/Swagger UI is generated directly from the live backend.
-- **Full-stack delivery** — a complete Angular Material client (dashboard, query console, history, saved queries, profile) sits directly on the secured REST API, so the platform is usable end-to-end, not just via API calls.
-
----
-
-## Features
-
-### Implemented
-
-| Area | Capability |
-|---|---|
-| ✔ | Java 21 / Spring Boot 3 REST API |
-| ✔ | Enterprise package structure (`client`, `config`, `service`, `security`, `exception`, `export`, …) |
-| ✔ | Spring Security foundation (stateless, CSRF-disabled filter chain) |
-| ✔ | JWT authentication |
-| ✔ | User registration and login |
-| ✔ | BCrypt password encryption |
-| ✔ | Global exception handling (`@RestControllerAdvice`) |
-| ✔ | Generic API response envelope |
-| ✔ | PostgreSQL metadata discovery |
-| ✔ | Prompt Engine (metadata-aware prompt construction) |
-| ✔ | Google Gemini integration |
-| ✔ | AI-powered SQL generation |
-| ✔ | SQL validation (read-only, single-statement enforcement) |
-| ✔ | SQL execution against PostgreSQL |
-| ✔ | Query history (auto-recorded on every successful execution) |
-| ✔ | Saved queries (independent of history) |
-| ✔ | Query result export (CSV and Excel) |
-| ✔ | OpenAPI / Swagger UI documentation |
-| ✔ | Angular frontend (login, register, dashboard, query console, history, saved queries, profile) |
-| ✔ | Angular Material UI, JWT-aware HTTP interceptor, route auth guard |
-
-### Planned
-
-| Area | Capability |
-|---|---|
-| ○ | Docker deployment |
-
----
-
-## Feature Deep Dive
-
-### Authentication
-
-- User registration and login via dedicated `/api/v1/auth` endpoints.
-- Stateless **JWT authentication** — every endpoint except `/auth/register` and `/auth/login` requires a bearer token.
-- **BCrypt** password hashing — plaintext passwords are never stored or logged.
-- Backed by a custom Spring Security filter chain (`JwtAuthenticationFilter`, `CustomUserDetailsService`, `CustomAuthenticationEntryPoint`, `CustomAccessDeniedHandler`).
-
-### Backend
-
-- **Spring Boot 3** REST API in a conventional, layered package structure (`controller` → `service` → `repository`/`client`).
-- **Spring Security** for authentication and endpoint protection.
-- **Spring Data JPA** + **Hibernate** for persistence, with schema kept in sync automatically (`ddl-auto: update` in development).
-- **PostgreSQL** as the primary data store, with live schema/metadata discovery used to ground AI-generated SQL.
-- Centralized exception handling and a uniform `ApiResponse<T>` envelope across every endpoint.
-
-### AI
-
-- **Google Gemini integration** through a provider-neutral `LLMClient` abstraction (`GeminiClient` is the current implementation).
-- **Natural language → SQL**: user questions are combined with live PostgreSQL metadata by the Prompt Engine into a structured, schema-grounded prompt.
-- **SQL validation**: every statement returned by Gemini is checked before execution — only a single, read-only `SELECT` is accepted.
-- **SQL execution**: validated statements run against PostgreSQL through a provider-neutral `DatabaseClient` abstraction (`PostgresDatabaseClient`), returning typed columns, rows, row count, and execution time.
-
-### Frontend
-
-- **Angular 19** application built on a `core` / `features` / `shared` structure with **Angular Material** components throughout.
-- **Login** and **Register** pages for account access.
-- **Dashboard** as the landing view after authentication.
-- **Query page** — the natural-language query console, including a save-query dialog.
-- **History** page with a detail dialog for reviewing past executions.
-- **Saved Queries** page with rename and detail dialogs.
-- **Profile** page for the authenticated user.
-- Cross-cutting concerns handled centrally: an `auth.interceptor.ts` attaches the JWT to outbound requests, and an `auth.guard.ts` protects authenticated routes.
-
-### Query Features
-
-- **Query History** — every successful execution is recorded automatically per user.
-- **Saved Queries** — users can save, rename, and delete queries independently of history.
-- **CSV Export** — export a query's results as a `.csv` file.
-- **Excel Export** — export a query's results as an `.xlsx` workbook (via Apache POI).
-- **Swagger** — the full API is explorable and testable live through Swagger UI.
-
----
-
-## Current Capabilities
-
-QueryPilot can currently:
-
-- Authenticate users with JWT-based access tokens.
-- Register and manage user accounts, with passwords stored using BCrypt.
-- Discover PostgreSQL database metadata (schemas, tables, columns, keys) at runtime.
-- Generate metadata-aware, structured prompts for SQL generation.
-- Generate SQL from natural language questions using Google Gemini.
-- Validate generated SQL, rejecting anything that is not a single, read-only `SELECT` statement.
-- Execute validated SQL against PostgreSQL and return typed results (columns, rows, row count, execution time).
-- Automatically record every successful execution in a per-user query history.
-- Let users save, rename, and delete queries for future reuse, independent of history.
-- Export a query's results as CSV or as an Excel (`.xlsx`) workbook.
-- Talk to LLM providers through a provider-neutral `LLMClient` abstraction, and to databases through a provider-neutral `DatabaseClient` abstraction, so adding or swapping either requires no changes to calling services.
-- Serve every capability through a consistent, JWT-secured REST API with a uniform response envelope, documented live via Swagger UI.
-- Provide a full Angular Material web client — login/registration, a query console, dashboard, history, saved queries, and a profile screen — wired directly to the secured REST API, so the platform is usable end-to-end without calling the API by hand.
-
----
-
-## High-Level Architecture
-
-```mermaid
-flowchart TD
-    User([User]) --> Frontend[Angular Client]
-    Frontend --> API[REST API]
-    API --> JWT[JWT Authentication]
-    JWT --> Prompt[Prompt Engine]
-    Prompt --> Metadata[Metadata Discovery]
-    Metadata --> LLM[LLM Abstraction]
-    LLM --> Gemini[Google Gemini]
-    Gemini --> Validator[SQL Validation]
-    Validator --> Execution[SQL Execution]
-    Execution --> DB[(PostgreSQL)]
-    Execution --> History[Query History]
-    Execution --> Export["Export (CSV / Excel)"]
-```
-
-Every stage above is implemented today. Query history is recorded automatically on every successful execution; export and saved queries are available as separate, independent capabilities built on the same execution pipeline. The Angular client consumes this API directly, attaching the JWT to every request via an HTTP interceptor.
-
----
-
-## AI Query Generation & Execution Pipeline
-
-```mermaid
-flowchart TD
-    NL[Natural Language Question] --> Metadata[Metadata Discovery]
-    Metadata --> Prompt[Prompt Engine]
-    Prompt --> LLM[LLM Abstraction]
-    LLM --> Gemini[Google Gemini]
-    Gemini --> SQL[Generated SQL]
-    SQL --> Validation[SQL Validation]
-    Validation --> Execution[Database Execution]
-    Execution --> Response[Query Execution Response]
-    Response --> History[(Query History)]
-    Response --> Export["Export (CSV / Excel)"]
-```
-
-A user's question is paired with live PostgreSQL metadata (schemas, tables, columns, keys) by the Prompt Engine, which assembles a structured, metadata-grounded prompt. That prompt is submitted through the provider-neutral `LLMClient` abstraction — implemented today by `GeminiClient` — and the SQL Google Gemini returns is validated (single, read-only `SELECT` only) before it is ever executed. Execution goes through the provider-neutral `DatabaseClient` abstraction — implemented today by `PostgresDatabaseClient` — and every successful run is automatically recorded in query history. Results can additionally be exported as CSV or Excel on demand.
-
----
-
-## Repository Structure
-
-```mermaid
-flowchart TD
-    Root[QueryPilot] --> Backend[backend/]
-    Root --> Frontend[frontend/]
-    Root --> Docs[docs/]
-    Root --> Docker[docker/]
-```
-
-| Folder | Purpose |
-|---|---|
-| [`backend/`](backend/README.md) | Spring Boot backend — application code, configuration, and tests |
-| `frontend/` | Angular client application — authentication, dashboard, query console, history, saved queries, and profile |
-| `docs/` | Project documentation — HLD, LLD, API reference, roadmap (added incrementally) |
-| `docker/` | Container and deployment configuration (not yet started) |
-
-### Backend Package Layout
-
-`backend/src/main/java/com/querypilot/`
-
-| Package | Responsibility |
-|---|---|
-| `client` | Outbound clients for external integrations — `LLMClient` / `GeminiClient`, `MetadataClient` / `PostgresMetadataClient`, `DatabaseClient` / `PostgresDatabaseClient` |
-| `config` | Spring configuration and `@ConfigurationProperties` (JWT, Gemini, OpenAPI) |
-| `constant` | Centralized application, API, and security constants |
-| `controller` | REST controllers (`AuthController`, `MetadataController`, `PromptController`, `QueryController`, `QueryHistoryController`, `SavedQueryController`) |
-| `dto` | Request/response DTOs, kept provider- and layer-neutral |
-| `entity` | JPA entities |
-| `exception` | Custom exceptions and the global `@RestControllerAdvice` handler |
-| `export` | Plain, dependency-free CSV/Excel renderers (`CsvExporter`, `ExcelExporter`) — not Spring beans |
-| `mapper` | Entity ↔ DTO mapping |
-| `prompt` | Prompt construction logic for the Prompt Engine |
-| `repository` | Spring Data JPA repositories |
-| `security` | Spring Security configuration and the JWT filter chain |
-| `service` | Business logic interfaces and implementations |
-| `util` | Shared utilities |
-| `validator` | SQL validation (`SQLValidator` / `DefaultSQLValidator`) |
-
-See [`backend/README.md`](backend/README.md) for the backend's internal package layout, configuration, and run instructions.
-
-### Frontend Package Layout
-
-`frontend/src/app/`
-
-| Package | Responsibility |
-|---|---|
-| `core/guards` | Route protection (`auth.guard.ts`) |
-| `core/interceptors` | JWT attachment on outbound HTTP requests (`auth.interceptor.ts`) |
-| `core/layout` | Shell components — `navbar`, `sidebar`, `footer`, `main-layout` |
-| `core/services` | Application-wide services — `auth`, `query`, `history`, `saved-query`, `notification` |
-| `features/auth` | Login and register pages |
-| `features/dashboard` | Post-login dashboard page |
-| `features/query` | Natural-language query console, including the save-query dialog |
-| `features/history` | Query history page and history detail dialog |
-| `features/saved-queries` | Saved queries page, with rename and detail dialogs |
-| `features/profile` | Authenticated user's profile page |
-| `shared/components` | Reusable UI components (e.g. `confirm-dialog`) |
-| `shared/models` | TypeScript models shared across features (auth, query, history, saved query, API response) |
-| `shared/utils` | Shared utilities — download handling, cell formatting, HTTP error parsing, JWT decoding |
-
----
-
-## Technology Stack
-
-**Backend**
-
-| Concern | Choice |
-|---|---|
-| Language | Java 21 |
-| Framework | Spring Boot |
-| Security | Spring Security |
-| Persistence | Spring Data JPA |
-| API Documentation | springdoc-openapi (Swagger UI) |
-| Spreadsheet Export | Apache POI |
-
-**Frontend**
-
-| Concern | Choice |
-|---|---|
-| Framework | Angular |
-| UI Components | Angular Material |
-| Language | TypeScript |
-| Reactive Programming | RxJS |
-
-**Database**
-
-| Concern | Choice |
-|---|---|
-| Primary | PostgreSQL |
-| Testing | H2 (in-memory) |
-
-**Authentication**
-
-| Concern | Choice |
-|---|---|
-| Mechanism | JWT |
-| Password Hashing | BCrypt |
-
-**AI**
-
-| Concern | Choice |
-|---|---|
-| Provider | Google Gemini |
-
-**Build**
-
-| Concern | Choice |
-|---|---|
-| Backend | Maven |
-| Frontend | Angular CLI / npm |
-
----
-
-## 🏗️ System Architecture
-
-```mermaid
-flowchart TB
-
-    UI["Angular 19<br/>(Angular Material)"]
-
-    API["Spring Boot 3.2<br/>Authentication • JWT • REST APIs<br/>AI Orchestration"]
-
-    GEMINI["Google Gemini API<br/>Natural Language → SQL"]
-
-    DB[("PostgreSQL 17<br/>Query Execution Database")]
-
-    UI -->|"REST APIs"| API
-    API -->|"Generate SQL"| GEMINI
-    API -->|"Execute SQL"| DB
-```
-
----
-
-## Development Roadmap
-
-**Completed**
-
-- ✓ Sprint 1.1 – Foundation
-- ✓ Sprint 1.2 – Infrastructure & Security
-- ✓ Sprint 1.3 – User Management
-- ✓ Sprint 1.4 – Authentication
-- ✓ Sprint 1.5 – JWT Authentication
-- ✓ Sprint 1.6 – Metadata Discovery
-- ✓ Sprint 1.7 – Prompt Engine
-- ✓ Sprint 1.8 – Gemini Integration
-- ✓ Sprint 1.9 – SQL Validation
-- ✓ Sprint 2.0 – SQL Execution
-- ✓ Sprint 2.1 – Query History
-- ✓ Sprint 2.2 – Saved Queries
-- ✓ Sprint 2.3 – Export Query Results
-- ✓ v2.4 RC – Backend Stabilization & OpenAPI Documentation
-- ✓ Angular Frontend – Full client implementation (authentication, dashboard, query console, history, saved queries, profile)
-
-**Upcoming**
-
-- Deployment (Docker)
-
----
-
-## Project Status
-
-**Current version:** v2.4-RC (Release Candidate)
-**Progress:** Backend and frontend feature-complete for the initial release.
-
-The platform is now complete end-to-end: authentication, metadata discovery, AI-powered SQL generation, validation, execution, query history, saved queries, and result export are all implemented on the backend and are all reachable through a complete Angular Material frontend — login/registration, dashboard, query console, history, saved queries, and profile. The backend release candidate focused on stabilization — API consistency, exception-handling review, DTO review, code cleanup, and Swagger documentation — and the Angular client has since been built directly on top of that stabilized API.
-
----
-
-## API Documentation
-
-With the backend running, the full interactive API reference is available at:
-
-- Swagger UI: `http://localhost:8080/swagger-ui/index.html`
-- Raw OpenAPI document: `http://localhost:8080/v3/api-docs`
-
-Every endpoint except `/api/v1/auth/register` and `/api/v1/auth/login` requires a JWT bearer token — obtain one via `/api/v1/auth/login` and use Swagger UI's **Authorize** button to apply it to subsequent requests.
-
----
-
-## Security
-
-- **BCrypt** hashing for every stored password — plaintext passwords are never persisted or logged.
-- **JWT authentication** secures every endpoint beyond registration and login, enforced by a dedicated Spring Security filter chain.
-- **Environment-variable-driven secrets** — the database password, JWT secret, and Gemini API key are supplied exclusively via environment variables; nothing sensitive is hardcoded or committed.
-- **SQL validation before execution** — every statement returned by Gemini is checked by `SQLValidator`, and only a single, read-only `SELECT` statement is permitted; anything else is rejected before it ever reaches the database.
-- **Stateless sessions** — no server-side session state; every request is authenticated independently via its bearer token.
+- **Grounded in the real schema.** The prompt is built from metadata read from the connected database, not from a hand-written schema description.
+- **The model's output is not trusted.** Generated SQL is only a candidate until it passes validation. No code path sends it straight to the database.
+- **One pipeline, two ways to run it.** Synchronous requests and asynchronous jobs share the same service, so the NL2SQL logic exists once.
+- **Runs without brokers.** PostgreSQL is the only required infrastructure. RabbitMQ and Kafka are switched on with one setting.
+- **Replaceable integrations.** The LLM and database sit behind `LLMClient` and `DatabaseClient` interfaces.
+- **Usable end to end.** The Angular client covers the full V1 workflow, from registration to export.
 
 ---
 
 ## Screenshots
 
-## Login
-
-<img width="1918" height="962" alt="NL2SQL_login" src="https://github.com/user-attachments/assets/dc611a18-534c-45f2-b869-6a4ae17aaac1" />
-
-
-## Dashboard
-
-<img width="1918" height="962" alt="NL2SQL_dashboard" src="https://github.com/user-attachments/assets/dff8676a-be56-4be1-aedc-4b2b0ca4a061" />
-
-
-## Query Generation
+### Query Generation
 
 <img width="1918" height="965" alt="NL2SQL_query_generation" src="https://github.com/user-attachments/assets/0f49a49c-969b-40d7-8947-0ad2cd9ce4de" />
 
-
-## Results
+### Results
 
 <img width="1917" height="857" alt="NL2SQL_results" src="https://github.com/user-attachments/assets/b4d45db4-b01e-494d-bf53-07ddcce944fc" />
 
+### Dashboard
 
-## History
+<img width="1918" height="962" alt="NL2SQL_dashboard" src="https://github.com/user-attachments/assets/dff8676a-be56-4be1-aedc-4b2b0ca4a061" />
+
+<details>
+<summary><strong>More screenshots: login, history, saved queries, profile</strong></summary>
+
+### Login
+
+<img width="1918" height="962" alt="NL2SQL_login" src="https://github.com/user-attachments/assets/dc611a18-534c-45f2-b869-6a4ae17aaac1" />
+
+### History
 
 <img width="1918" height="960" alt="NL2SQL_history" src="https://github.com/user-attachments/assets/1b72bafe-c59c-4b26-88c3-ae3d23bedb55" />
 
-
-## Saved Queries
+### Saved Queries
 
 <img width="1918" height="966" alt="NL2SQL_Saved_Queries" src="https://github.com/user-attachments/assets/6dcc3557-159b-4b89-a2df-e5c17c3ff1b7" />
 
-
-## Profile
+### Profile
 
 <img width="1918" height="966" alt="NL2SQL_profile" src="https://github.com/user-attachments/assets/a44d8831-9838-4907-a281-b2d787759b2d" />
 
+</details>
 
 ---
 
-## Documentation
+## Features
 
-Project documentation lives in [`docs/`](docs/). Detailed material — High-Level Design, Low-Level Design, API reference, security model, deployment guide, and roadmap — will be added gradually as development progresses.
+| Area | What is implemented |
+|---|---|
+| **NL2SQL pipeline** | Live metadata discovery (schemas, tables, views, columns, keys), prompt construction, SQL generation with Google Gemini, SQL validation, execution with typed results |
+| **Query tools** | Per-user query history, saved queries (save, rename, delete), CSV and Excel export |
+| **Asynchronous jobs** | `QueryJob` entity with an enforced state machine, submit and poll endpoints, bounded in-process executor |
+| **Messaging (optional)** | RabbitMQ work queue with manual acknowledgement and a dead-letter queue, Kafka lifecycle events with one consumer |
+| **Security** | Stateless JWT authentication, BCrypt password hashing, owner-scoped jobs, history and saved queries |
+| **API** | Uniform `ApiResponse<T>` envelope for JSON responses, central error handling, OpenAPI with Swagger UI |
+| **Frontend** | Angular 19 and Angular Material client, route guard, JWT interceptor |
+
+### Frontend
+
+The Angular client uses the V1 endpoints. It does not call the asynchronous job API yet.
+
+- **Login and Register:** account access.
+- **Dashboard:** landing page after login, with links to the main tasks.
+- **Query console:** ask a question, view the SQL and results, save the query or export the results.
+- **History:** past successful queries, with a detail dialog.
+- **Saved Queries:** list, detail and rename dialogs.
+- **Profile:** details of the logged-in user.
+
+`auth.interceptor.ts` attaches the JWT to API requests, and `auth.guard.ts` protects the authenticated routes.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    UI["Angular 19 client"]
+    EXT["API client<br/>Swagger UI, curl, scripts"]
+
+    subgraph API["Spring Boot REST API, secured with JWT"]
+        QC["QueryController<br/>POST /api/v1/query/generate"]
+        QJC["QueryJobController<br/>POST /api/v1/queries<br/>GET /api/v1/queries/{id}"]
+    end
+
+    subgraph ASYNC["V2 job processing"]
+        JOB["QueryJobService"]
+        INP["In-process executor<br/>messaging disabled, default"]
+        RMQ["RabbitMQ queue query.process<br/>messaging enabled"]
+        PROC["QueryJobProcessor"]
+    end
+
+    CORE["QueryService<br/>shared NL2SQL pipeline"]
+    GEM["Google Gemini API"]
+    PG[("PostgreSQL")]
+    KAFKA["Kafka topic query.events<br/>messaging enabled"]
+    LIS["QueryLifecycleListener"]
+
+    UI --> QC
+    EXT --> QC
+    EXT --> QJC
+    QC --> CORE
+    QJC --> JOB
+    JOB --> INP --> PROC
+    JOB --> RMQ --> PROC
+    PROC --> CORE
+    CORE --> GEM
+    CORE --> PG
+    JOB -->|job state| PG
+    PROC -->|job state| PG
+    JOB -.->|lifecycle events| KAFKA
+    PROC -.->|lifecycle events| KAFKA
+    KAFKA -.-> LIS
+```
+
+Only one of the two job transports is active at a time. `querypilot.messaging.enabled` decides which:
+
+| | `false` (default) | `true` |
+|---|---|---|
+| V1 endpoint | Works | Works, unchanged |
+| V2 endpoints | Work, using a bounded in-process executor | Work, using RabbitMQ |
+| Lifecycle events | Not published | Published to Kafka |
+| Required infrastructure | PostgreSQL | PostgreSQL, RabbitMQ and Kafka |
+| Broker connections | None: the RabbitMQ and Kafka auto-configurations are not loaded | Both |
+
+With messaging enabled, a successful query job is affected by a known defect. See [Known Limitations](#rabbitmq-history-owner-defect).
+
+---
+
+## V1: Synchronous Query Flow
+
+`POST /api/v1/query/generate` runs the whole pipeline inside one request.
+
+```mermaid
+flowchart TD
+    Q["Question + JWT"] --> C["QueryController"]
+    C --> S["QueryService"]
+    S --> P["PromptService<br/>question + live database metadata"]
+    P --> L["LLMClient / GeminiClient<br/>Google Gemini proposes SQL"]
+    L --> V{"SQLValidator"}
+    V -->|rejected| E["Error response<br/>nothing is executed"]
+    V -->|accepted| X["QueryExecutionService<br/>DatabaseClient runs the SQL on PostgreSQL"]
+    X --> H["QueryHistoryService<br/>saves the successful query"]
+    H --> R["200 OK<br/>SQL, columns, rows, row count, execution time"]
+```
+
+1. `PromptService` reads schemas, tables, columns and keys from PostgreSQL and combines them with the question.
+2. `GeminiClient` sends the prompt to Gemini and returns the proposed SQL.
+3. `SQLValidator` accepts or rejects the SQL. See [Security](#sql-validation).
+4. `QueryExecutionService` runs accepted SQL through `DatabaseClient`.
+5. `QueryHistoryService` records the query for the logged-in user. Failed queries are not recorded.
+
+CSV and Excel export accept a question and run this same pipeline again. Each export is therefore a new Gemini call, and its SQL can differ from the result shown earlier.
+
+---
+
+## V2: Asynchronous Query Jobs
+
+`POST /api/v1/queries` stores a `QueryJob`, hands it to the active transport and returns `202 Accepted` with a job ID. The caller polls `GET /api/v1/queries/{id}` until the job is `COMPLETED` or `FAILED`. There is no streaming endpoint.
+
+### In-process mode (default)
+
+A bounded executor (2 to 4 threads, queue of 50) runs the job inside the application. It carries the submitting user's security context to the worker thread, so query history is saved for the right user. If the queue is full, the job is marked `FAILED` with a "busy" message. No lifecycle events are published.
+
+### RabbitMQ mode
+
+This sequence shows the intended flow with `querypilot.messaging.enabled=true`:
+
+```mermaid
+sequenceDiagram
+    actor C as API client
+    participant API as Spring Boot API
+    participant PG as PostgreSQL
+    participant MQ as RabbitMQ
+    participant W as Job worker
+    participant QS as QueryService
+    participant K as Kafka
+
+    C->>API: POST /api/v1/queries
+    API->>PG: save job as PENDING
+    API-)K: QUERY_REQUESTED
+    API->>MQ: QueryCommand (jobId, question)
+    API-->>C: 202 Accepted, jobId, Location
+
+    MQ->>W: deliver QueryCommand
+    W->>PG: job RUNNING
+    W-)K: QUERY_STARTED
+    W->>QS: run the shared pipeline
+    QS-->>W: result or error
+    alt success
+        W->>PG: job COMPLETED, result stored as JSON
+        W-)K: QUERY_COMPLETED
+    else failure
+        W->>PG: job FAILED, safe message
+        W-)K: QUERY_FAILED
+    end
+    W-->>MQ: acknowledge
+
+    C->>API: GET /api/v1/queries/{id}
+    API->>PG: load job owned by this user
+    API-->>C: status, and result or error
+```
+
+On the current code, the success branch is affected by the [history-owner defect](#rabbitmq-history-owner-defect).
+
+### QueryJob lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: job submitted
+    PENDING --> RUNNING: worker starts
+    PENDING --> FAILED: could not be dispatched
+    RUNNING --> COMPLETED: result stored
+    RUNNING --> FAILED: generation, validation or execution error
+    COMPLETED --> [*]
+    FAILED --> [*]
+```
+
+- **The entity enforces the transitions.** State changes only through `markRunning()`, `markCompleted()` and `markFailed()`. There is no public status setter.
+- **Public ID:** a UUID. The numeric primary key stays internal.
+- **Ownership:** the owner is taken from the authenticated user at submission. Another user's job returns `404`, the same as an unknown ID.
+- **Results and errors:** a completed job stores its result as JSON. A failed job stores a safe message, never a raw provider or database error.
+- **Transactions:** each state change uses its own short transaction, so none stays open during the Gemini call.
+
+---
+
+## Messaging: RabbitMQ and Kafka
+
+The two brokers have different jobs. RabbitMQ says "do this work"; Kafka says "this happened".
+
+| | RabbitMQ | Kafka |
+|---|---|---|
+| Role | Work dispatch | Lifecycle events |
+| Destination | Queue `query.process` | Topic `query.events` (1 partition) |
+| Payload | `QueryCommand { jobId, question }` | `QueryEvent { eventType, jobId, timestamp, rowCount?, errorMessage? }` |
+| Identifier | `correlationId` = job ID | Message key = job ID |
+| Consumer | Runs the query and updates the job | Logs the event and keeps the latest one per job in memory |
+| Changes job state? | Yes | Never |
+| On failure | One redelivery, then the dead-letter queue | Logged and dropped (best effort) |
+
+### RabbitMQ: work dispatch
+
+```mermaid
+flowchart LR
+    D["RabbitQueryJobDispatcher"] -->|QueryCommand as JSON| Q["query.process"]
+    Q --> C["QueryJobRabbitConsumer<br/>manual acknowledgement"]
+    C --> P["QueryJobProcessor"]
+    C -->|unexpected failure, first delivery: requeue| Q
+    Q -->|unexpected failure, redelivery: dead-letter| DLQ["query.process.dlq<br/>no consumer"]
+```
+
+- **The message is acknowledged after the final job state is saved.**
+- **Query failures are not retried.** An LLM, validation or execution error marks the job `FAILED` and acknowledges the message, because repeating the same work is unlikely to help.
+- **Infrastructure failures get one redelivery.** If the job's state cannot be saved, the message is requeued once. If that also fails, the job is marked `FAILED` where possible and the message goes to `query.process.dlq`.
+- **The redelivery does not always repeat the work.** If the first attempt had already moved the job to `RUNNING`, the state machine rejects a second start and the job ends `FAILED`.
+
+### Kafka: lifecycle events
+
+- **Events:** `QUERY_REQUESTED`, `QUERY_STARTED`, `QUERY_COMPLETED` (with the row count) and `QUERY_FAILED` (with the safe message).
+- **Consumer:** `QueryLifecycleListener` keeps the latest event for up to 1,000 jobs in memory. It never runs SQL, calls Gemini or changes a job.
+- **Local broker:** a single Kafka node in KRaft mode, without ZooKeeper.
+
+---
+
+## Security
+
+### SQL validation
+
+```mermaid
+flowchart LR
+    LLM["Gemini output<br/>untrusted candidate"] --> VAL{"SQLValidator"}
+    VAL -->|rejected| ERR["InvalidSqlException"]
+    VAL -->|accepted| EXE["QueryExecutionService"] --> PG[("PostgreSQL")]
+```
+
+Both V1 and V2 go through this check. `DefaultSQLValidator` requires that:
+
+- the first keyword is `SELECT`
+- there is only one statement
+- there are no SQL comments
+- none of these keywords appear: `INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `TRUNCATE`, `CREATE`, `MERGE`, `CALL`, `EXEC`, `GRANT`, `REVOKE`
+
+**What this does not guarantee.** The validator checks keywords and the overall shape of the statement; it is not a SQL parser. PostgreSQL does not enforce read-only access here: accepted SQL runs on the application's normal connection, not in a read-only transaction or under a restricted role. The validator also does not control which tables are read. Use QueryPilot only with a database whose full contents its users are allowed to see.
+
+### Application security
+
+- **Authentication:** every endpoint except `/api/v1/auth/**` and the API documentation requires a JWT. Sessions are stateless.
+- **Passwords:** stored as BCrypt hashes.
+- **Ownership:** jobs, history entries and saved queries can only be read by the user who owns them.
+- **Error messages:** provider and database errors are logged on the server, and callers get a safe message.
+- **Broker payloads:** RabbitMQ messages contain the job ID and the user's question. Kafka events contain job metadata only. Neither carries generated SQL, result rows or credentials.
+- **Secrets:** supplied through environment variables. The `dev` profile has an insecure fallback JWT secret for local use only, and the Compose file uses default local passwords.
+
+---
+
+## API Reference
+
+With the backend running:
+
+- Swagger UI: `http://localhost:8080/swagger-ui/index.html`
+- OpenAPI document: `http://localhost:8080/v3/api-docs`
+
+To call a protected endpoint from Swagger UI, log in through `/api/v1/auth/login`, select **Authorize** and paste the token.
+
+All paths below start with `/api/v1`.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /auth/register` | Create an account |
+| `POST /auth/login` | Get a JWT |
+| **`POST /query/generate`** | **V1:** generate, validate and run a query, and return the result |
+| `POST /query/export/csv`, `POST /query/export/excel` | Run a question and download the result |
+| **`POST /queries`** | **V2:** submit a job |
+| **`GET /queries/{id}`** | **V2:** get a job's status, result or error |
+| `GET /history`, `GET /history/{id}`, `DELETE /history/{id}` | Query history |
+| `POST /saved-queries`, `GET /saved-queries` | Save a query, list saved queries |
+| `GET`, `PUT`, `DELETE /saved-queries/{id}` | Read, rename or delete a saved query |
+| `GET /metadata/schemas`, `GET /metadata/schemas/{schema}` | Browse schemas |
+| `GET /metadata/tables/{schema}/{table}` | Table details |
+| `GET /metadata/health` | Metadata connection check |
+| `POST /prompt/build` | Show the prompt for a question without calling Gemini |
+
+### Asynchronous job example
+
+```http
+POST /api/v1/queries
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{ "question": "How many users registered this month?" }
+```
+
+The response is `202 Accepted` with a `Location` header. Its `data` contains `jobId`, `status`, `createdAt` and `statusUrl`.
+
+| Job status | `GET /api/v1/queries/{id}` also returns |
+|---|---|
+| `PENDING`, `RUNNING` | The question and timestamps |
+| `COMPLETED` | `result`, in the same shape as the V1 result |
+| `FAILED` | `errorMessage` |
+
+---
+
+## Data and Persistence
+
+PostgreSQL stores the application's own data and is also the database that questions are run against.
+
+| Entity | Table | Contents |
+|---|---|---|
+| `User` | `users` | Accounts and BCrypt password hashes |
+| `QueryHistory` | `query_history` | Successful queries per user, from V1 requests and in-process jobs |
+| `SavedQuery` | `saved_queries` | Queries the user chose to keep |
+| `QueryJob` | `query_job` | Asynchronous jobs: owner, status, result, error and timestamps |
+
+In the `dev` profile, Hibernate creates and updates the tables (`ddl-auto: update`). The `prod` profile only validates the schema, and the project has no migration scripts yet, so the tables must exist before startup. That includes `query_job`, which Phase 2 adds.
+
+---
+
+## Technology Stack
+
+| Area | Technology |
+|---|---|
+| Backend | Java 21, Spring Boot 3.2.4, Spring Security, Spring Data JPA, Maven |
+| Frontend | Angular 19, Angular Material, TypeScript, RxJS |
+| AI | Google Gemini |
+| Database | PostgreSQL, with H2 for automated tests |
+| Messaging (optional) | RabbitMQ with Spring AMQP, Apache Kafka with Spring for Apache Kafka |
+| Authentication | JWT (HS256), BCrypt |
+| API documentation | springdoc-openapi with Swagger UI |
+| Export | Apache POI for Excel |
+| Local infrastructure | Docker Compose |
 
 ---
 
 ## Setup Guide
+
+### Prerequisites
+
+- Java 21 and Maven
+- Node.js 20.11.1 or newer in the 20.x line, or 22+
+- PostgreSQL, installed locally or started with Docker
+- A Google Gemini API key
+- Docker with Compose, only if you want the provided PostgreSQL, RabbitMQ and Kafka containers
+
+The commands below use Bash. On Windows, use Git Bash or set the variables in PowerShell with `$env:NAME = "value"`.
 
 ### 1. Clone the repository
 
@@ -434,77 +439,268 @@ git clone https://github.com/the-illuminatus/Spring_backend_based_NLP-AI.git
 cd Spring_backend_based_NLP-AI
 ```
 
-### 2. Configure PostgreSQL
+### 2. Prepare PostgreSQL
 
-Install and start PostgreSQL locally (or point at any reachable instance).
+Use **one** of these options.
 
-### 3. Create the database
+**Existing PostgreSQL server:**
 
 ```sql
 CREATE DATABASE querypilot;
 ```
 
-### 4. Configure environment variables
+**Docker:** this creates the `querypilot` database, with user and password `postgres`. Port 5432 must be free.
 
-**Required**
+```bash
+docker compose -f docker/docker-compose.yml up -d postgres
+```
 
-| Variable | Description |
-|---|---|
-| `SPRING_DATASOURCE_PASSWORD` | Password for the PostgreSQL user |
-| `JWT_SECRET` | Secret key used to sign JWT tokens |
-| `GEMINI_API_KEY` | API key for Google's Gemini API |
-
-**Optional**
-
-| Variable | Default | Description |
-|---|---|---|
-| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/querypilot` | JDBC connection URL |
-| `SPRING_DATASOURCE_USERNAME` | `postgres` | PostgreSQL username |
-| `GEMINI_MODEL` | `gemini-flash-latest` | Gemini model used for SQL generation |
-
-Set these in your shell/session before starting the backend, e.g.:
+### 3. Set the environment variables
 
 ```bash
 export SPRING_DATASOURCE_PASSWORD=your_postgres_password
-export JWT_SECRET=your_jwt_secret
+export JWT_SECRET=your_own_secret_of_at_least_32_characters
 export GEMINI_API_KEY=your_gemini_api_key
 ```
 
-### 5. Run the backend
+The full list is under [Configuration](#configuration).
+
+### 4. Run the backend
 
 ```bash
 cd backend
-mvn clean install
 mvn spring-boot:run
 ```
 
 The API starts on `http://localhost:8080`.
 
-### 6. Run the frontend
+### 5. Run the frontend
+
+In a second terminal, from the repository root:
 
 ```bash
 cd frontend
 npm install
-ng serve
+npm start
 ```
 
-The frontend starts on `http://localhost:4200`.
+The client starts on `http://localhost:4200` and forwards `/api` requests to the backend.
 
-### 7. Open the application
+### 6. Use the application
 
-Navigate to `http://localhost:4200`, register a new account (or log in), and start querying your database in plain English.
+Open `http://localhost:4200`, register an account and ask a question.
 
-### 8. Open Swagger
+### Optional: enable RabbitMQ and Kafka
 
-Navigate to `http://localhost:8080/swagger-ui/index.html` to explore the API directly.
+Read the [history-owner defect](#rabbitmq-history-owner-defect) first. From the repository root:
 
-For further backend-specific configuration and run instructions, see [`backend/README.md`](backend/README.md).
+```bash
+docker compose -f docker/docker-compose.yml up -d
+
+export QUERYPILOT_MESSAGING_ENABLED=true
+export SPRING_DATASOURCE_PASSWORD=postgres   # if you use the Compose database
+cd backend
+mvn spring-boot:run
+```
+
+`JWT_SECRET` and `GEMINI_API_KEY` must also be set in this terminal.
+
+| Service | Address | Notes |
+|---|---|---|
+| PostgreSQL 16 | `localhost:5432` | Data kept in a named volume |
+| RabbitMQ 3.13 | `localhost:5672` | Management UI: `http://localhost:15672` (`guest` / `guest`) |
+| Kafka 3.8 | `localhost:9092` | Single node |
+| Kafka UI | `http://localhost:8085` | Optional, for viewing `query.events` |
+
+---
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SPRING_PROFILES_ACTIVE` | `dev` | `dev` or `prod` |
+| `SERVER_PORT` | `8080` | HTTP port |
+| `SPRING_DATASOURCE_PASSWORD` | None, **required** | Database password |
+| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/querypilot` | Database URL (no default in `prod`) |
+| `SPRING_DATASOURCE_USERNAME` | `postgres` | Database user (no default in `prod`) |
+| `GEMINI_API_KEY` | Placeholder in `dev` | The application starts without a real key in `dev`, but queries need one |
+| `GEMINI_MODEL` | `gemini-flash-latest` | Gemini model |
+| `GEMINI_TIMEOUT` | `15000` | Gemini timeout in milliseconds |
+| `JWT_SECRET` | Insecure fallback in `dev` | Signing secret, at least 32 bytes. Always set your own outside local development |
+| `JWT_EXPIRATION` | `900000` | Token lifetime in milliseconds (15 minutes) |
+| `QUERYPILOT_MESSAGING_ENABLED` | `false` | Turns on RabbitMQ and Kafka together |
+| `SPRING_RABBITMQ_HOST`, `SPRING_RABBITMQ_PORT` | `localhost`, `5672` | RabbitMQ address |
+| `SPRING_RABBITMQ_USERNAME`, `SPRING_RABBITMQ_PASSWORD` | `guest`, `guest` | RabbitMQ login |
+| `SPRING_KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka address |
+| `SPRING_KAFKA_CONSUMER_GROUP_ID` | `querypilot-lifecycle` | Kafka consumer group |
+
+The complete list is in the [backend README](backend/README.md#configuration).
+
+Do not commit real secrets. `.env` is ignored by Git, but the application does not load it automatically.
+
+---
+
+## Testing and Verification
+
+```bash
+cd backend
+mvn clean test
+```
+
+The backend has **47 automated tests**. They use H2, mocks and Spring test contexts, so they need no Docker, broker or Gemini key.
+
+| Area | What is tested |
+|---|---|
+| Job state machine | Allowed and rejected transitions |
+| Job API | Status codes, `Location` header, validation, authentication |
+| Ownership | A user cannot read another user's job |
+| V1 regression | The synchronous endpoint keeps its contract and still requires a JWT |
+| RabbitMQ | Publishing, acknowledgement, requeue and dead-letter decisions, using a mocked channel |
+| Kafka | Event content, message key, consumer handling of invalid payloads, using mocks |
+| Messaging disabled | The context loads with no broker client beans |
+| In-process jobs | Submission through to `COMPLETED` or `FAILED`, with a mocked `QueryService` |
+
+### Manual check with real brokers
+
+During Phase 2 development, the application was also run once against local PostgreSQL, RabbitMQ and Kafka.
+
+- **Observed:** the job was submitted, consumed from RabbitMQ and acknowledged. `QUERY_REQUESTED`, `QUERY_STARTED` and `QUERY_FAILED` arrived in Kafka in order, and the job moved from `PENDING` to `RUNNING` to `FAILED`. The V1 endpoint still answered synchronously.
+- **Not observed:** a successful job. No working Gemini key was available, so the job failed at the Gemini call.
+
+### What the tests do not cover
+
+- No automated test uses a real RabbitMQ, Kafka, PostgreSQL or Gemini instance.
+- The RabbitMQ worker is not tested together with the real query history service. This is why the tests do not detect the defect below.
+
+---
+
+## Design Decisions
+
+- **Phase 2 adds to V1 instead of replacing it.** The synchronous endpoint stays the simplest way to use the system, and a regression test protects its contract.
+- **One processing path for jobs.** The in-process executor and the RabbitMQ consumer both call `QueryJobProcessor`, which calls the same `QueryService` as V1.
+- **Two brokers, because there are two needs.** A queue suits work that one worker should perform and acknowledge. A topic suits events that several consumers may want to read or replay. At this scale one broker, or none, would be enough; using both is a deliberate way to show the difference.
+- **Messaging is optional.** A developer can run the whole application with PostgreSQL alone.
+- **The database holds the job state.** Brokers deliver work and events, but `query_job` is the source of truth that callers poll.
+- **Limited scope.** There is no transactional outbox, exactly-once processing, schema registry or split into microservices. They would add more complexity than this single service needs.
+
+---
+
+## Known Limitations
+
+### RabbitMQ history-owner defect
+
+**Affected:** asynchronous jobs with `querypilot.messaging.enabled=true`. V1 requests and in-process jobs are not affected.
+
+Saving query history reads the user from Spring Security's `SecurityContext`. A RabbitMQ listener thread does not handle an HTTP request and has no such context. From the code, the expected result is that the SQL runs, the history save then fails, and the job ends `FAILED` even though the query itself succeeded.
+
+**Status:** not fixed in this version. The next milestone, [Phase 3 M0](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/tree/phase3-m0), addresses it by reading the owner from the stored job and passing it explicitly to the history service. Until M0 is merged, use the default in-process mode for asynchronous queries.
+
+### SQL safety
+
+- SQL is checked by keywords and shape, not by a parser, and the database does not enforce read-only access.
+- Questions run against the application's own database, with no per-user table or row permissions.
+- A valid query can be rejected if a blocked word appears in a text value, such as `'update'`.
+- Generated queries have no row limit or dedicated execution timeout.
+
+### Jobs and messaging
+
+- A job interrupted by a crash or restart is not resumed. An in-process job may stay `PENDING` or `RUNNING`; in RabbitMQ mode, a started job can be marked `FAILED` when its message is redelivered.
+- Duplicate RabbitMQ messages are not fully handled: two processed at the same moment could both run the query. M0 addresses this.
+- The dead-letter queue has no consumer, automatic reprocessing or alerting.
+- Kafka events are best effort: a failed publish is logged and the event is lost.
+- If Kafka is unavailable while messaging is enabled, publishing an event can delay job submission, because the producer's default wait is up to 60 seconds.
+- RabbitMQ and Kafka share one switch, so neither can be enabled alone.
+- Job results have no size limit or retention period.
+
+### Delivery
+
+- No CI workflow, database migrations or container image for the application itself.
+
+---
+
+## Repository Structure
+
+```text
+Spring_backend_based_NLP-AI/
+├── backend/                       Spring Boot application and tests
+├── frontend/                      Angular client
+├── docker/docker-compose.yml      PostgreSQL, RabbitMQ, Kafka, Kafka UI
+├── docs/architecture/phase-2.md   Phase 2 design notes
+└── README.md
+```
+
+<details>
+<summary><strong>Backend packages</strong> (<code>backend/src/main/java/com/querypilot/</code>)</summary>
+
+| Package | Responsibility |
+|---|---|
+| `client` | `LLMClient`, `DatabaseClient` and `MetadataClient`, with their Gemini and PostgreSQL implementations |
+| `config` | JWT, Gemini, OpenAPI and messaging settings |
+| `constant` | Shared constants |
+| `controller` | REST controllers |
+| `dto` | Request and response objects |
+| `entity`, `repository` | JPA entities and repositories for users, history and saved queries |
+| `exception` | Custom exceptions and the global handler |
+| `export` | CSV and Excel writers |
+| `mapper` | Entity and DTO mapping |
+| `prompt` | Prompt construction |
+| `query.job` | Phase 2: `QueryJob`, state machine, processor, dispatchers, RabbitMQ consumer, Kafka publisher and listener |
+| `security` | Security configuration and JWT filter |
+| `service` | Business logic, including `QueryService` |
+| `util` | Shared helpers |
+| `validator` | SQL validation |
+
+</details>
+
+<details>
+<summary><strong>Frontend packages</strong> (<code>frontend/src/app/</code>)</summary>
+
+| Package | Responsibility |
+|---|---|
+| `core/guards`, `core/interceptors` | Route protection and JWT attachment |
+| `core/layout` | Navbar, sidebar, footer and main layout |
+| `core/services` | Authentication, query, history, saved query and notification services |
+| `features/auth` | Login and registration |
+| `features/dashboard` | Dashboard |
+| `features/query` | Query console and save dialog |
+| `features/history` | History page and detail dialog |
+| `features/saved-queries` | Saved queries page, rename and detail dialogs |
+| `features/profile` | Profile page |
+| `shared` | Reusable components, models and utilities |
+
+</details>
+
+---
+
+## Project Status and Roadmap
+
+| Milestone | Status |
+|---|---|
+| V1 backend: authentication, metadata, prompt, Gemini, validation, execution, history, saved queries, export | Complete |
+| Angular client for V1 | Complete |
+| Phase 2: asynchronous jobs, RabbitMQ, Kafka, Docker Compose infrastructure | Implemented, with the [known defect](#rabbitmq-history-owner-defect) in RabbitMQ mode |
+| Phase 3 M0: Phase 2 stabilisation, including the history-owner fix | Developed separately, not part of this version |
+
+**Possible later work, not implemented here:**
+
+- live job status with server-sent events
+- asynchronous jobs in the Angular client
+- database-enforced read-only execution and a separate target database
+- database migrations and a container image for the application
+- more reliable event delivery, for example with a transactional outbox
+
+---
+
+## Documentation
+
+- [Backend README](backend/README.md): backend structure, configuration and run instructions
+- [Phase 2 architecture](docs/architecture/phase-2.md): detailed design of asynchronous jobs and messaging
 
 ---
 
 ## Contributing
 
-Contributions are welcome. If you're interested in helping shape QueryPilot, please open an issue to discuss the change before submitting a pull request.
+Contributions are welcome. Please open an issue to discuss the change before submitting a pull request.
 
 ---
 

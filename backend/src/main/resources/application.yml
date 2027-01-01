@@ -5,6 +5,29 @@ spring:
     active: ${SPRING_PROFILES_ACTIVE:dev}
   jpa:
     open-in-view: false
+  autoconfigure:
+    # RabbitMQ and Kafka auto-configuration are imported explicitly (by
+    # QueryJobMessagingConfig / QueryEventsKafkaConfig) only when
+    # querypilot.messaging.enabled=true, so baseline mode never creates a
+    # connection factory or attempts a connection to either broker.
+    exclude:
+      - org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration
+      - org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration
+  rabbitmq:
+    host: ${SPRING_RABBITMQ_HOST:localhost}
+    port: ${SPRING_RABBITMQ_PORT:5672}
+    username: ${SPRING_RABBITMQ_USERNAME:guest}
+    password: ${SPRING_RABBITMQ_PASSWORD:guest}
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: ${SPRING_KAFKA_CONSUMER_GROUP_ID:querypilot-lifecycle}
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
 
 server:
   port: ${SERVER_PORT:8080}
@@ -19,3 +42,16 @@ gemini:
   model: ${GEMINI_MODEL:gemini-flash-latest}
   endpoint: ${GEMINI_ENDPOINT:https://generativelanguage.googleapis.com/v1beta/models}
   timeout: ${GEMINI_TIMEOUT:15000}
+
+querypilot:
+  messaging:
+    # Phase 2 async-transport switch for POST /api/v1/queries.
+    #   false (default) → in-process executor; no broker; RabbitMQ and Kafka
+    #                     auto-configuration excluded, no connection attempted.
+    #   true            → work dispatched via RabbitMQ (queue "query.process",
+    #                     a consumer runs the existing QueryService pipeline)
+    #                     and lifecycle events published to Kafka (topic
+    #                     "query.events"). Requires a running RabbitMQ + Kafka.
+    # The V1 synchronous endpoint POST /api/v1/query/generate is unaffected
+    # either way. SSE is not implemented. See docs/architecture/phase-2.md.
+    enabled: ${QUERYPILOT_MESSAGING_ENABLED:false}
