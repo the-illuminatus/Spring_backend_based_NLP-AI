@@ -1,8 +1,17 @@
 # Phase 2 — event-driven NL2SQL
 
-Phase 2 evolves QueryPilot **additively** toward an asynchronous architecture,
-on the `feature/phase2-event-driven-nl2sql` branch. `main` remains the stable
-**V1** baseline and is never modified.
+Phase 2 extends QueryPilot **additively** with an asynchronous, event-driven
+path next to the synchronous **V1** path. V1 stays the default way to run a
+query, and its endpoint and contract are unchanged. Phase 2 was developed on the
+`feature/phase2-event-driven-nl2sql` branch.
+
+"V1" and "V2" name the synchronous and asynchronous paths. They are not URL
+versions: both are served under `/api/v1`.
+
+> **Known defect.** With `querypilot.messaging.enabled=true`, a successful query
+> is expected to end as a `FAILED` job. The fix is in Phase 3 M0 and is not part
+> of this version. See
+> [Known defect: query history owner](#known-defect-query-history-owner).
 
 ## Steps
 
@@ -10,7 +19,7 @@ on the `feature/phase2-event-driven-nl2sql` branch. `main` remains the stable
 |---|---|---|
 | **1 — Runtime boundary** | ✅ done | The `querypilot.messaging.enabled` flag (default `false`). No behaviour change. |
 | **2 — In-process async query jobs** | ✅ done | `POST /api/v1/queries` + `GET /api/v1/queries/{id}`, a `QueryJob` entity + state machine, a bounded in-process executor. No broker. |
-| **3 — RabbitMQ transport** | ✅ done | When `querypilot.messaging.enabled=true`, `POST /api/v1/queries` publishes a `QueryCommand` to the `query.process` queue; a consumer runs the **existing** `QueryService` pipeline, with manual ack, one retry, and a dead-letter queue. The in-process executor is not created in this mode. |
+| **3 — RabbitMQ transport** | ✅ done | When `querypilot.messaging.enabled=true`, `POST /api/v1/queries` publishes a `QueryCommand` to the `query.process` queue; a consumer runs the **existing** `QueryService` pipeline, with manual ack, one redelivery, and a dead-letter queue. The in-process executor is not created in this mode. |
 | **4 — Kafka lifecycle events** | ✅ done | When enabled, the query-job flow publishes `QUERY_REQUESTED` / `QUERY_STARTED` / `QUERY_COMPLETED` / `QUERY_FAILED` (JSON, keyed by `jobId`) to the single `query.events` topic. One consumer maintains a lightweight lifecycle projection. Kafka never runs SQL or drives job state. |
 | **5 — SSE** | ⬜ not implemented | `GET /api/v1/queries/{id}/stream` — live status to the frontend. |
 
@@ -27,8 +36,8 @@ POST /api/v1/query/generate
 ```
 
 Still synchronous, same route, same contract, same code path. Not routed through
-`QueryJob`, not affected by `querypilot.messaging.enabled`. The Angular frontend's
-flow is untouched.
+`QueryJob`, not affected by `querypilot.messaging.enabled`. The Angular frontend
+uses this path only; it does not call the job API yet.
 
 ## The async query job API (Steps 2–3)
 
@@ -40,7 +49,7 @@ POST /api/v1/queries  { "question": "..." }        (JWT required)
   → 202 Accepted  { jobId, status: PENDING, createdAt, statusUrl }      ← no SQL, no result
 
 GET /api/v1/queries/{id}   (JWT required, owner-scoped; 404 for unknown / not owned / malformed id)
-  → PENDING | RUNNING          → timestamps only
+  → PENDING | RUNNING          → question and timestamps only
   → COMPLETED                  → result (same shape as the V1 QueryExecutionResponse)
   → FAILED                     → errorMessage (safe, user-facing; never a raw provider/DB error)
 ```
@@ -72,6 +81,11 @@ markRunning (own short tx)
   → markCompleted(resultJson)  |  markFailed(safeMessage)   (own short tx)
 ```
 
+`QueryHistoryService` saves a history entry for each successful query, so
+in-process jobs appear in the user's history just like V1 requests. In RabbitMQ
+mode this step is where the
+[known defect](#known-defect-query-history-owner) occurs.
+
 No DB transaction is held across the LLM call.
 
 ### RabbitMQ topology (minimal — no custom exchange)
@@ -94,11 +108,79 @@ connection factory and makes no connection attempt** (verified by
 |---|---|---|
 | Pipeline business failure (bad SQL, LLM error, execution error) | `FAILED` with a safe, curated message | **acked** (state persisted; retrying would not help) |
 | Unexpected pipeline error | `FAILED` with a generic message (no leak) | **acked** |
-| Infrastructure failure (state transition can't persist), first attempt | stays non-terminal | `basicNack(requeue=true)` — one retry |
+| Infrastructure failure (state transition can't persist), first attempt | stays `PENDING`, or `RUNNING` if it had already started | `basicNack(requeue=true)` — one redelivery |
 | Infrastructure failure, redelivered | `FAILED` (best effort) | `basicNack(requeue=false)` → dead-lettered to `query.process.dlq` |
+| Redelivery of a job that is already `RUNNING` (after a crash, a dropped connection or a failed attempt) | start refused; `FAILED`, even if the first worker is still running it | dead-lettered |
+| Duplicate delivery of a `COMPLETED` / `FAILED` job | unchanged | requeued once, then dead-lettered |
 
 No custom retry framework — a single redelivery driven by the AMQP
-`redelivered` flag.
+`redelivered` flag. **This redelivery is not always a second attempt.** Once the
+job is `RUNNING`, the state machine refuses to start it again, so only a failure
+before that transition is committed is really retried.
+
+The start check reads the job and then updates it, so two messages for the same
+job that are processed at the same moment could both pass it. M0 replaces this
+with one conditional database update, and acknowledges duplicates of finished
+jobs instead of dead-lettering them.
+
+### Known defect: query history owner
+
+| | |
+|---|---|
+| **Affected** | Asynchronous jobs with `querypilot.messaging.enabled=true` |
+| **Not affected** | V1 requests, and in-process jobs |
+| **Status** | Not fixed in this version; addressed in Phase 3 M0 |
+
+**Cause.** `QueryServiceImpl` saves the query history after the SQL has run.
+`QueryHistoryServiceImpl` takes the owner from
+`SecurityContextHolder.getContext().getAuthentication().getName()`. This works
+in these two cases:
+
+- V1 runs on the request thread, where the JWT filter has set the user.
+- The in-process executor is wrapped in
+  `DelegatingSecurityContextAsyncTaskExecutor`, which copies the submitting
+  user's context to the worker thread.
+
+A RabbitMQ listener thread has neither. `getAuthentication()` returns `null`
+there.
+
+**Expected effect, from the code.** The SQL runs, and the history save then
+throws an exception. `QueryJobProcessor` treats it as an unexpected pipeline
+error: the job becomes `FAILED` with a generic message, `QUERY_FAILED` is
+emitted, and the message is acknowledged. The result is not stored on the job.
+
+**Why the Phase 2 tests do not detect it.** The processor tests mock
+`QueryService`, and the RabbitMQ consumer tests mock the processor. No test runs
+the RabbitMQ worker together with the real history service.
+
+**Resolution in M0.** `QueryJob` already stores the owner (`userEmail`). M0 adds
+`QueryService.executeQuery(request, ownerEmail)` and
+`QueryHistoryService.save(ownerEmail, …)`, and the worker passes the owner from
+the stored job. V1 keeps reading the owner from the security context. No
+temporary login is created on the worker thread.
+
+**Test evidence.** M0's record shows the failure in an integration test
+(`QueryJobWorkerOwnershipIntegrationTest`) run before the fix. Saving the query
+history threw a `NullPointerException`, because `getAuthentication()` was `null`,
+and the job ended `FAILED`. The test used:
+
+- an H2 database and the real query history service
+- a worker thread without a security context, standing in for the RabbitMQ
+  listener thread
+- a mocked RabbitMQ channel for the consumer check; the consumer acknowledged the
+  failed job
+- mocked prompt building, Gemini calls and SQL execution
+
+The failure was not reproduced with a real broker. With the M0 fix, the same test
+passes and the history entry belongs to the job's owner.
+
+M0's changes and test results are in
+[`phase-3-m0.md` at the tag `phase3-m0`](https://github.com/the-illuminatus/Spring_backend_based_NLP-AI/blob/phase3-m0/docs/architecture/phase-3-m0.md).
+**Still outstanding:** checking that M0 stores the correct owner when running with
+a real RabbitMQ broker.
+
+**Until M0 is merged,** keep `querypilot.messaging.enabled=false`. Asynchronous
+jobs then run in-process and are not affected.
 
 ## Kafka lifecycle events (Step 4)
 
@@ -111,8 +193,8 @@ in this phase.
 |---|---|
 | topic | `query.events` — one topic, 1 partition, 1 replica (local KRaft broker) |
 | message | JSON `QueryEvent` — `eventType`, `jobId`, `timestamp`, plus `rowCount` (COMPLETED) or `errorMessage` (FAILED, safe text only) |
-| key | `jobId` — all lifecycle events for one query stay ordered within a partition |
-| producer | `KafkaTemplate<String,String>`; failures are logged and swallowed |
+| key | `jobId` — all events for one job go to the same partition, which keeps them in the order they are written (see [Not solved yet](#not-solved-yet-deferred)) |
+| producer | `KafkaTemplate<String,String>`; failures are logged and swallowed. `max.block.ms` is not set, so Kafka's default of 60 seconds applies |
 | consumer | one `@KafkaListener` — `QueryLifecycleListener`, group `querypilot-lifecycle` |
 
 `KafkaAutoConfiguration` is excluded by default and `@Import`ed only by
@@ -143,7 +225,10 @@ RabbitMQ consumer → QueryJobProcessor.process:
 ```
 
 A Kafka publish failure is logged only — it never changes the `QueryJob`
-outcome, never rolls back the transaction, never reaches the API response.
+outcome, never rolls back the transaction, never reaches the API response. It can
+cause a delay, however: if Kafka is unavailable, a send can block its caller,
+including `POST /api/v1/queries`, for up to `max.block.ms`. M0 limits this to
+5 seconds.
 
 ### Consumer flow
 
@@ -164,7 +249,7 @@ writes `QueryJob` state — that stays entirely with the RabbitMQ worker.
 | role | command / work dispatch | lifecycle / event stream |
 | semantics | one consumer does the work, acks it | broadcast; consumers observe |
 | payload | `QueryCommand { jobId, question }` | `QueryEvent` metadata |
-| on failure | retry once → dead-letter queue | publish failure logged, swallowed |
+| on failure | one redelivery → dead-letter queue | publish failure logged, swallowed |
 | drives job state? | yes (via `QueryJobProcessor`) | never |
 
 ### State machine
@@ -181,11 +266,15 @@ a job cannot move backwards. `PENDING → FAILED` covers "never dispatched".
 
 ## Invariants (all steps)
 
-1. **`main` is the stable V1 baseline** and is never modified by Phase 2.
+1. **The V1 path is the stable baseline.** Phase 2 does not change its endpoint,
+   contract or pipeline code.
 2. **Every generated SQL statement passes through `SQLValidator` before
    execution.** No path is `LLM → PostgreSQL`. Neither dispatcher nor the
    consumer touches the LLM client, validator, or database client directly —
-   they call `QueryJobProcessor` → `QueryService` only.
+   they call `QueryJobProcessor` → `QueryService` only. This is an application
+   check of keywords and statement shape, not a SQL parser. The database does not
+   enforce read-only access: accepted SQL runs on the application's normal
+   connection, without a read-only transaction or a restricted role.
 3. Phase 2 is **additive**. The V1 synchronous endpoint keeps working, with the
    same contract, after every step.
 4. `querypilot.messaging.enabled=false` remains the baseline configuration and
@@ -216,13 +305,23 @@ All local, open-source, zero-cost.
 
 ### Not solved yet (deferred)
 
-- Durable job recovery on the broker side beyond one RabbitMQ redelivery + DLQ.
-  A job stuck `RUNNING` after a crash is not re-driven.
+- Durable job recovery beyond one RabbitMQ redelivery + DLQ. No started job is
+  resumed after a crash or restart, and the two modes behave differently:
+  - **RabbitMQ:** the unacknowledged message is redelivered. A job that had
+    already started can then be marked `FAILED`; a job that had not started yet
+    can still run.
+  - **In-process:** there is no message to redeliver, so the job may stay
+    `PENDING` or `RUNNING`.
 - Result-size limits — a completed job stores its full result as JSON.
 - Transactional outbox / publisher confirms — a RabbitMQ publish that fails
   after the job is persisted marks the job `FAILED`; a Kafka publish failure is
   logged and the event is simply lost. Kafka event delivery is best-effort.
 - Event ordering across producers — `QUERY_REQUESTED` (API thread) and
   `QUERY_STARTED` (consumer thread) share the `jobId` key but are emitted from
-  different threads, so a rare out-of-order append is possible; timestamps in
-  the events disambiguate.
+  different threads, and sends are asynchronous, so a rare out-of-order append is
+  possible, for example with several application instances; timestamps in the
+  events help to tell them apart.
+- Separate switches — one setting turns on RabbitMQ and Kafka together. M0 adds a
+  separate Kafka switch.
+- Row limits, a dedicated execution timeout and database-level read-only access
+  for generated SQL.
