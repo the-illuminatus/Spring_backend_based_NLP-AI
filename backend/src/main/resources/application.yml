@@ -60,6 +60,8 @@ spring:
         # every send during an outage blocks for max.block.ms and the event is
         # lost. "none" keeps the metadata, as in 3.2.4: sends return at once and
         # are delivered after recovery (within delivery.timeout.ms, 120 s).
+        # Applies to the producer only; the admin client has its own setting
+        # below, and the consumer keeps the client default.
         metadata.recovery.strategy: ${SPRING_KAFKA_PRODUCER_METADATA_RECOVERY_STRATEGY:none}
     admin:
       properties:
@@ -67,8 +69,9 @@ spring:
         # metadata.recovery.strategy=rebootstrap (KIP-1102). With no broker,
         # the admin client used for topic set-up rebootstraps to the same
         # single bootstrap address in a tight loop (~66k INFO lines at
-        # startup). "none" restores the pre-4.0 behaviour for the admin
-        # client only. Provisional until verified against a real broker.
+        # startup). "none" restores the pre-4.0 behaviour. Applies to the admin
+        # client only; the producer has its own setting above (KAFKA-1).
+        # Verified against a single real broker (M2, E8).
         metadata.recovery.strategy: ${SPRING_KAFKA_ADMIN_METADATA_RECOVERY_STRATEGY:none}
 
 server:
@@ -98,6 +101,13 @@ querypilot:
     # The V1 synchronous endpoint POST /api/v1/query/generate is unaffected
     # either way. SSE is not implemented. See docs/architecture/phase-2.md.
     enabled: ${QUERYPILOT_MESSAGING_ENABLED:false}
+    # JOB-1: a delivery for a job that another worker is still running is
+    # parked and re-checked every recheck-delay-ms. A job still RUNNING after
+    # max-rechecks (default 40 x 15 s = 10 min) is presumed abandoned by a
+    # crashed worker and marked FAILED. Keep the product well above the longest
+    # legitimate query, and use the same values on every instance.
+    recheck-delay-ms: ${QUERYPILOT_MESSAGING_RECHECK_DELAY_MS:15000}
+    max-rechecks: ${QUERYPILOT_MESSAGING_MAX_RECHECKS:40}
   events:
     kafka:
       # Phase 3 / M0: publish query lifecycle events (REQUESTED, STARTED,

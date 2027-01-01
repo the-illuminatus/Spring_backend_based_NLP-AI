@@ -108,12 +108,12 @@ class QueryJobWorkerOwnershipIntegrationTest {
     @Test
     void the_rabbit_consumer_acks_a_job_processed_without_a_security_context() throws Exception {
         UUID jobId = persistPendingJob();
-        QueryJobRabbitConsumer consumer = new QueryJobRabbitConsumer(processor);
+        QueryJobRabbitConsumer consumer = new QueryJobRabbitConsumer(processor, mock(QueryJobRecheckPublisher.class));
         Channel channel = mock(Channel.class);
 
         runOnFreshThread(() -> {
             try {
-                consumer.onQueryCommand(new QueryCommand(jobId, "how many?"), channel, 11L, false);
+                consumer.onQueryCommand(new QueryCommand(jobId, "how many?"), channel, 11L, false, null);
             } catch (java.io.IOException e) {
                 throw new IllegalStateException(e);
             }
